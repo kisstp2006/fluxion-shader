@@ -142,6 +142,9 @@ pub const Window = struct {
                 // `Unsupported`, which is the truth.
                 .webgl => .webgl,
                 .vulkan => .vulkan,
+                // This window makes no ES context, so a device on it would
+                // find none.
+                .gles => return error.Unsupported,
                 // Made by `Device.initWith`; this glue knows no such backend.
                 .other => return error.Unsupported,
             },
@@ -233,6 +236,9 @@ pub const TestDevice = struct {
             .vulkan => return error.SkipZigTest,
             // No Direct3D 12 backend exists yet.
             .d3d12 => return error.SkipZigTest,
+            // OpenGL ES takes the same GLSL as the GL above, which draws
+            // it; this window makes no ES context.
+            .gles => return error.SkipZigTest,
             // A backend the caller supplies has no glue here.
             .other => return error.SkipZigTest,
         }
