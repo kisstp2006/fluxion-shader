@@ -103,7 +103,7 @@ pub const everything =
     \\}
 ;
 
-/// The shader `zig build example` prints.
+/// The shader `zig build example-shader` (in Fluxion Examples) prints.
 pub const demo =
     \\attribute vec2 corner : 0;
     \\attribute vec4 placement : 1;
@@ -139,7 +139,7 @@ pub const demo =
     \\}
 ;
 
-/// The shader `zig build example-quad` draws.
+/// The shader `zig build example-shader-quad` (in Fluxion Examples) draws.
 pub const quad =
     \\attribute vec2 corner : 0;
     \\

@@ -12,38 +12,11 @@
             .url = "git+https://github.com/kisstp2006/fluxion-text#41010ffb170fb13a72cc1751ee6031f8d1eebb6f",
             .hash = "fluxion_text-0.1.0-cIhfioG2AgAJJ9hB0dOMWhHvk6ConZmD0OTreG41NoLX",
         },
-
-        // What the examples draw the compiled shader with. Lazy: fetched only
-        // when the examples are built, which is when this is the root package
-        // or `-Dexamples` is given. The library emits text and nothing else.
-        //
-        // This and fluxion-rhi name each other, and one of the two is always
-        // a commit behind: bumping either makes the other stale, so there is
-        // no version of this file where both are current. It does not matter.
-        // Each uses the other's *library*, never its examples, and a package
-        // that is not the root never asks for its examples' dependencies - so
-        // neither is ever fetched from inside the other.
-        .fluxion_rhi = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-rhi#453051a5d3c4e814fde813b56c624ce6f856821f",
-            .hash = "fluxion_rhi-0.1.0--pvwDwdlEwDHlfsCgn-ZPXr3_cozta_8BVECiPDRCReW",
-            .lazy = true,
-        },
-        .fluxion_platform = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-platform#34bf721edc2920c7dcee82fa3f0d832ea2408f08",
-            .hash = "fluxion_platform-0.1.0-WsOjUU_5GgBCl8D_Rx1doGGZ2oSla-aC0Y21jX9Q7pTs",
-            .lazy = true,
-        },
-        .fluxion_image = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-image#9d017f7f82556b6f587121f3255f7ff0a5ec3e55",
-            .hash = "fluxion_image-0.1.0-fyJkdX63AgASTcyVbd034C0ZTGGM-0kDT_IGQuBilnF0",
-            .lazy = true,
-        },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
-        "examples",
         "README.md",
     },
 }

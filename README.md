@@ -131,14 +131,13 @@ you: [Fluxion Text](https://github.com/kisstp2006/fluxion-text), whose
 `Parser` the lexer reads with and whose `locationAt` puts a line and a column
 on every message.
 
-Three more are named in `build.zig.zon` and are *not* fetched for you:
-[Fluxion RHI](https://github.com/kisstp2006/fluxion-rhi) is what the examples
-draw the compiled shader with, and
-[Fluxion Platform](https://github.com/kisstp2006/fluxion-platform) and
-[Fluxion Image](https://github.com/kisstp2006/fluxion-image) are the window
-and the PNG they need. All three are `lazy`, asked for only when this is the
-package being built. Pass `-Dexamples=false` to skip them in a checkout of
-this repository too.
+Nothing else. The examples draw the compiled shader with
+[Fluxion RHI](https://github.com/kisstp2006/fluxion-rhi), in a window of
+[Fluxion Platform](https://github.com/kisstp2006/fluxion-platform), and write
+a picture with [Fluxion Image](https://github.com/kisstp2006/fluxion-image):
+all three are above this package, so the examples are in
+[Fluxion Examples](https://github.com/kisstp2006/fluxion-examples) and this
+package does not name them.
 
 ## The language
 
@@ -566,15 +565,18 @@ changed here, because the text the existing emitters write is pinned:
 
 ## Examples
 
+They are in [Fluxion Examples](https://github.com/kisstp2006/fluxion-examples),
+and run from there.
+
 | Example | What it shows |
 | --- | --- |
-| `zig build example` | One source, all three text languages, and the reflection printed underneath. No window, no driver, no graphics card. `-- --stage fragment` prints the other stage; `-- --refuse` shows what three mistakes look like on the way out. |
-| `zig build example-spirv` | The same shader as SPIR-V, written to `zig-out/demo.vert.spv` and `zig-out/demo.frag.spv`, with the descriptor each resource became. `-- --stage fragment` writes one stage. Read it with `spirv-dis zig-out/demo.frag.spv`. |
-| `zig build example-quad` | The compiled shader given to a real driver, through Fluxion RHI, with the pipeline described out of the module's own reflection. `-- --backend gl` or `d3d11`; `-- --capture out.png` draws one frame to a file. |
+| `zig build example-shader` | One source, all three text languages, and the reflection printed underneath. No window, no driver, no graphics card. `-- --stage fragment` prints the other stage; `-- --refuse` shows what three mistakes look like on the way out. |
+| `zig build example-shader-spirv` | The same shader as SPIR-V, written to `zig-out/demo.vert.spv` and `zig-out/demo.frag.spv`, with the descriptor each resource became. `-- --stage fragment` writes one stage. Read it with `spirv-dis zig-out/demo.frag.spv`. |
+| `zig build example-shader-quad` | The compiled shader given to a real driver, through Fluxion RHI, with the pipeline described out of the module's own reflection. `-- --backend gl` or `d3d11`; `-- --capture out.png` draws one frame to a file. |
 
 The last one carries the test that matters for the text targets. Everything the
 library's own suite checks is what the emitted *text* says; whether a driver will
-take it is a question only a driver answers. So `examples/quad.zig` asks both —
+take it is a question only a driver answers. So `examples/shader/quad.zig` asks both —
 the HLSL through `d3dcompiler_47` and the GLSL through a real OpenGL context —
 draws the same shader on each, and compares the two pictures. On a machine with
 no display or no graphics card those skip rather than fail, and the rest of the
@@ -588,12 +590,17 @@ that looks right is not.
 
 ```bash
 zig build test                  # run the test suite (and the validators, if installed)
-zig build example               # one source, three languages, printed
-zig build example-spirv         # the same shader as SPIR-V, in zig-out/
-zig build example-quad          # the same shader, drawn on a real driver
-zig build example-quad -- --backend gl
-zig build examples              # every example in turn
 zig build docs                  # generate API docs into zig-out/docs
+```
+
+and, in Fluxion Examples:
+
+```bash
+zig build example-shader        # one source, three languages, printed
+zig build example-shader-spirv  # the same shader as SPIR-V, in zig-out/
+zig build example-shader-quad   # the same shader, drawn on a real driver
+zig build example-shader-quad -- --backend gl
+zig build examples              # every example of every library, in turn
 ```
 
 ## Licence
