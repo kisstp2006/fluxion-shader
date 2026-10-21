@@ -9,8 +9,8 @@
         // The cursor the lexer reads with, and the line-and-column a
         // diagnostic is printed at.
         .fluxion_text = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-text#41010ffb170fb13a72cc1751ee6031f8d1eebb6f",
-            .hash = "fluxion_text-0.1.0-cIhfioG2AgAJJ9hB0dOMWhHvk6ConZmD0OTreG41NoLX",
+            .url = "git+https://github.com/kisstp2006/fluxion-text#b3bf538680f7bbac3289dd5f7c515f71a64fc4e1",
+            .hash = "fluxion_text-0.2.0-cIhfikK4AgC4xLSqcoGvgWraSbHBiPZ9TSG7ninDGxai",
         },
     },
     .paths = .{
