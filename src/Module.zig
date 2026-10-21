@@ -164,7 +164,7 @@ pub fn deinit(self: *Module) void {
 /// const vertex_words = module.output(.spirv_vulkan).words.vertex;
 /// ```
 pub fn output(self: *const Module, id: target.Id) Output {
-    const index = @intFromEnum(id);
+    const index = @backingInt(id);
     if (index >= self.outputs.len) return .none;
     return self.outputs[index];
 }
@@ -238,7 +238,7 @@ fn bySlot(
     for (0..count) |index| {
         const slot = slotOf(self, index);
         if (slot >= count or filled[slot]) return null;
-        names[slot] = try gpa.dupeZ(u8, nameOf(self, index));
+        names[slot] = try gpa.dupeSentinel(u8, nameOf(self, index), 0);
         filled[slot] = true;
     }
     return names;

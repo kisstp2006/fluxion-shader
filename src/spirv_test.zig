@@ -54,7 +54,7 @@ const Reader = struct {
         while (it.next() catch null) |instruction| {
             if (instruction.op != .name) continue;
             const bytes = std.mem.sliceAsBytes(instruction.words[2..]);
-            const end = std.mem.indexOfScalar(u8, bytes, 0) orelse continue;
+            const end = std.mem.findScalar(u8, bytes, 0) orelse continue;
             if (std.mem.eql(u8, bytes[0..end], name)) return instruction.words[1];
         }
         return null;
@@ -66,7 +66,7 @@ const Reader = struct {
         var it = self.instructions();
         while (it.next() catch null) |instruction| {
             if (instruction.op != .decorate) continue;
-            if (instruction.words[1] != id or instruction.words[2] != @intFromEnum(which)) continue;
+            if (instruction.words[1] != id or instruction.words[2] != @backingInt(which)) continue;
             return if (instruction.words.len > 3) instruction.words[3] else 0;
         }
         return null;
@@ -186,8 +186,8 @@ test "attributes are inputs at their locations, varyings are matched by position
     const words = module.output(.spirv_vulkan).words;
     const vertex: Reader = .{ .words = words.vertex };
     const fragment: Reader = .{ .words = words.fragment };
-    const input = @intFromEnum(op.StorageClass.input);
-    const output = @intFromEnum(op.StorageClass.output);
+    const input = @backingInt(op.StorageClass.input);
+    const output = @backingInt(op.StorageClass.output);
 
     // Attribute locations are the shader's own, holes and all.
     try expectDecoration(vertex, "a_pos", .location, 0);
@@ -210,7 +210,7 @@ test "attributes are inputs at their locations, varyings are matched by position
 
     // `position` is an output that is the `Position` built-in; `target` is an
     // output at location 0.
-    try expectDecoration(vertex, "fluxion_position", .built_in, @intFromEnum(op.BuiltIn.position));
+    try expectDecoration(vertex, "fluxion_position", .built_in, @backingInt(op.BuiltIn.position));
     try testing.expectEqual(output, vertex.storageClass(vertex.idOf("fluxion_position").?).?);
     try expectDecoration(fragment, "fluxion_target", .location, 0);
     try testing.expectEqual(output, fragment.storageClass(fragment.idOf("fluxion_target").?).?);
@@ -231,8 +231,8 @@ test "vertex_index and instance_index are the built-ins, and only where they are
     var module = try compileSpirv(corpus.index_builtins, named(spirv_only));
     defer module.deinit();
     const vertex: Reader = .{ .words = module.output(.spirv_vulkan).words.vertex };
-    try expectDecoration(vertex, "fluxion_vertex_index", .built_in, @intFromEnum(op.BuiltIn.vertex_index));
-    try expectDecoration(vertex, "fluxion_instance_index", .built_in, @intFromEnum(op.BuiltIn.instance_index));
+    try expectDecoration(vertex, "fluxion_vertex_index", .built_in, @backingInt(op.BuiltIn.vertex_index));
+    try expectDecoration(vertex, "fluxion_instance_index", .built_in, @backingInt(op.BuiltIn.instance_index));
     try testing.expectEqual(@as(u32, 42), vertex.decoration(vertex.idOf("fluxion_vertex_index").?, .built_in).?);
     try testing.expectEqual(@as(u32, 43), vertex.decoration(vertex.idOf("fluxion_instance_index").?, .built_in).?);
 
@@ -271,8 +271,8 @@ test "a block is a descriptor in set 0 at its slot, a texture is one in set 1" {
         try expectDecoration(r, "first", .binding, 0);
         try expectDecoration(r, "second", .descriptor_set, 1);
         try expectDecoration(r, "second", .binding, 3);
-        try testing.expectEqual(@intFromEnum(op.StorageClass.uniform), r.storageClass(r.idOf("fluxion_Tint").?).?);
-        try testing.expectEqual(@intFromEnum(op.StorageClass.uniform_constant), r.storageClass(r.idOf("second").?).?);
+        try testing.expectEqual(@backingInt(op.StorageClass.uniform), r.storageClass(r.idOf("fluxion_Tint").?).?);
+        try testing.expectEqual(@backingInt(op.StorageClass.uniform_constant), r.storageClass(r.idOf("second").?).?);
         // A block is decorated `Block`, and it is the struct that is.
         try testing.expect(r.decoration(r.idOf("Tint").?, .block) != null);
     }
@@ -371,7 +371,7 @@ test "a type or a constant is written once" {
                 if (instruction.op == .type_struct or instruction.op == .variable) continue;
                 const info = op.info(instruction.op);
                 var key: std.ArrayList(u32) = .empty;
-                try key.append(arena.allocator(), @intFromEnum(instruction.op));
+                try key.append(arena.allocator(), @backingInt(instruction.op));
                 // Leave out the result id, which is what differs.
                 const result_at: usize = if (info.has_type) 2 else 1;
                 for (instruction.words[1..], 1..) |word, at| {
@@ -534,11 +534,11 @@ fn expectUnsupported(source: []const u8, wanted: []const u8) !void {
     defer log.deinit();
     const result = shader.compileWith(testing.allocator, source, &log.writer, spirv_only);
     try testing.expectError(shader.Error.CompileFailed, result);
-    if (std.mem.indexOf(u8, log.written(), wanted) == null) {
+    if (std.mem.find(u8, log.written(), wanted) == null) {
         std.debug.print("\nexpected `{s}` in:\n{s}\n", .{ wanted, log.written() });
         return error.TestUnexpectedResult;
     }
-    try testing.expect(std.mem.indexOf(u8, log.written(), "spirv_vulkan") != null);
+    try testing.expect(std.mem.find(u8, log.written(), "spirv_vulkan") != null);
 }
 
 test "recursion is refused, by name, rather than written" {
@@ -590,7 +590,7 @@ fn expectRefused(source: []const u8, wanted: []const u8) !void {
     defer log.deinit();
     const result = shader.compile(testing.allocator, source, &log.writer);
     try testing.expectError(shader.Error.CompileFailed, result);
-    if (std.mem.indexOf(u8, log.written(), wanted) == null) {
+    if (std.mem.find(u8, log.written(), wanted) == null) {
         std.debug.print("\nexpected `{s}` in:\n{s}\n", .{ wanted, log.written() });
         return error.TestUnexpectedResult;
     }
@@ -681,7 +681,7 @@ fn shout(program: *const shader.ast.Program, stage: shader.sema.Where, w: *std.I
 fn tally(gpa: std.mem.Allocator, request: *shader.target.Request) shader.target.EmitError![]u32 {
     const out = try gpa.alloc(u32, 3);
     out[0] = @intCast(request.program.attributes.len);
-    out[1] = @intFromEnum(request.stage);
+    out[1] = @backingInt(request.stage);
     out[2] = request.binding.texture_set;
     return out;
 }
@@ -700,9 +700,9 @@ test "a program adds a target to the table without touching the library" {
     const shout_id = comptime shader.target.idOf(&table, "shout");
     const tally_id = comptime shader.target.idOf(&table, "tally");
     const refuse_id = comptime shader.target.idOf(&table, "refuse");
-    try testing.expectEqual(@as(u8, 4), @intFromEnum(shout_id));
-    try testing.expectEqual(shader.target.OutputKind.text, table[@intFromEnum(shout_id)].kind());
-    try testing.expectEqual(shader.target.OutputKind.words, table[@intFromEnum(tally_id)].kind());
+    try testing.expectEqual(@as(u8, 4), @backingInt(shout_id));
+    try testing.expectEqual(shader.target.OutputKind.text, table[@backingInt(shout_id)].kind());
+    try testing.expectEqual(shader.target.OutputKind.words, table[@backingInt(tally_id)].kind());
 
     var log: std.Io.Writer.Allocating = .init(testing.allocator);
     defer log.deinit();
@@ -733,8 +733,8 @@ test "a program adds a target to the table without touching the library" {
         .table = &table,
         .targets = .of(&.{refuse_id}),
     }));
-    try testing.expect(std.mem.indexOf(u8, failing_log.written(), "the refuse target cannot express this shader") != null);
-    try testing.expect(std.mem.indexOf(u8, failing_log.written(), "it is just a test") != null);
+    try testing.expect(std.mem.find(u8, failing_log.written(), "the refuse target cannot express this shader") != null);
+    try testing.expect(std.mem.find(u8, failing_log.written(), "it is just a test") != null);
 }
 
 // -------------------------------------------------------------------------
@@ -826,15 +826,15 @@ fn d3dOffset(listing: []const u8, block: []const u8, field: []const u8) ?u32 {
         }
         if (!inside) continue;
         // A member: `column_major float3x3 u;   ; Offset:    0`.
-        const offset_at = std.mem.indexOf(u8, raw, "; Offset:") orelse continue;
-        const declaration = std.mem.trim(u8, raw[std.mem.indexOfScalar(u8, raw, ';').? + 1 .. offset_at], " \t;");
+        const offset_at = std.mem.find(u8, raw, "; Offset:") orelse continue;
+        const declaration = std.mem.trim(u8, raw[std.mem.findScalar(u8, raw, ';').? + 1 .. offset_at], " \t;");
         if (std.mem.startsWith(u8, declaration, "}")) return null;
         var words = std.mem.tokenizeAny(u8, declaration, " \t;");
         var last: []const u8 = "";
         while (words.next()) |word| last = word;
         if (!std.mem.eql(u8, last, field)) continue;
         const digits = std.mem.trim(u8, raw[offset_at + "; Offset:".len ..], " \t\r");
-        const end = std.mem.indexOfAny(u8, digits, " \t") orelse digits.len;
+        const end = std.mem.findAny(u8, digits, " \t") orelse digits.len;
         return std.fmt.parseInt(u32, digits[0..end], 10) catch null;
     }
     return null;

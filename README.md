@@ -1,6 +1,6 @@
 # Fluxion Shader
 
-One shader, in the language of whichever backend asks. For Zig 0.16.
+One shader, in the language of whichever backend asks. For Zig 0.17.
 
 | Module | What it is |
 | --- | --- |

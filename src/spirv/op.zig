@@ -366,24 +366,25 @@ pub fn stringWords(len: usize) usize {
 }
 
 const std = @import("std");
+const fx_meta = @import("../fx_meta.zig");
 
 test "the numbers are the specification's" {
     // A few of each kind, checked against the grammar by eye once and held
     // here so that an edit which shifts one is a failure rather than a
     // validator complaint about something else.
-    try std.testing.expectEqual(@as(u16, 12), @intFromEnum(Op.ext_inst));
-    try std.testing.expectEqual(@as(u16, 54), @intFromEnum(Op.function));
-    try std.testing.expectEqual(@as(u16, 87), @intFromEnum(Op.image_sample_implicit_lod));
-    try std.testing.expectEqual(@as(u16, 252), @intFromEnum(Op.kill));
-    try std.testing.expectEqual(@as(u32, 43), @intFromEnum(Std450.f_clamp));
-    try std.testing.expectEqual(@as(u32, 25), @intFromEnum(Std450.atan2));
-    try std.testing.expectEqual(@as(u32, 34), @intFromEnum(Decoration.descriptor_set));
-    try std.testing.expectEqual(@as(u32, 42), @intFromEnum(BuiltIn.vertex_index));
+    try std.testing.expectEqual(@as(u16, 12), @backingInt(Op.ext_inst));
+    try std.testing.expectEqual(@as(u16, 54), @backingInt(Op.function));
+    try std.testing.expectEqual(@as(u16, 87), @backingInt(Op.image_sample_implicit_lod));
+    try std.testing.expectEqual(@as(u16, 252), @backingInt(Op.kill));
+    try std.testing.expectEqual(@as(u32, 43), @backingInt(Std450.f_clamp));
+    try std.testing.expectEqual(@as(u32, 25), @backingInt(Std450.atan2));
+    try std.testing.expectEqual(@as(u32, 34), @backingInt(Decoration.descriptor_set));
+    try std.testing.expectEqual(@as(u32, 42), @backingInt(BuiltIn.vertex_index));
 }
 
 test "every instruction has a row, and a result type never comes without a result" {
-    inline for (@typeInfo(Op).@"enum".fields) |field| {
-        const op: Op = @enumFromInt(field.value);
+    inline for (fx_meta.enumFields(@typeInfo(Op).@"enum")) |field| {
+        const op: Op = @fromBackingInt(field.value);
         const i = info(op);
         if (i.has_type) try std.testing.expect(i.has_result);
     }

@@ -95,12 +95,12 @@ fn typeAhead(self: *const Parser, ahead: usize) ?ast.Type {
 // -------------------------------------------------------------------------
 
 fn program(self: *Parser) Error!ast.Program {
-    var attributes: std.ArrayListUnmanaged(ast.Attribute) = .empty;
-    var varyings: std.ArrayListUnmanaged(ast.Varying) = .empty;
-    var blocks: std.ArrayListUnmanaged(ast.UniformBlock) = .empty;
-    var textures: std.ArrayListUnmanaged(ast.Texture) = .empty;
-    var constants: std.ArrayListUnmanaged(ast.Constant) = .empty;
-    var functions: std.ArrayListUnmanaged(ast.Function) = .empty;
+    var attributes: std.ArrayList(ast.Attribute) = .empty;
+    var varyings: std.ArrayList(ast.Varying) = .empty;
+    var blocks: std.ArrayList(ast.UniformBlock) = .empty;
+    var textures: std.ArrayList(ast.Texture) = .empty;
+    var constants: std.ArrayList(ast.Constant) = .empty;
+    var functions: std.ArrayList(ast.Function) = .empty;
     var vertex: ?ast.Stage = null;
     var fragment: ?ast.Stage = null;
 
@@ -179,7 +179,7 @@ fn uniformBlock(self: *Parser) Error!ast.UniformBlock {
     const slot = try self.slotNumber();
     _ = try self.expect(.l_brace);
 
-    var fields: std.ArrayListUnmanaged(ast.BlockField) = .empty;
+    var fields: std.ArrayList(ast.BlockField) = .empty;
     while (!self.check(.r_brace)) {
         if (self.check(.eof)) return self.fail(keyword.offset, "this uniform block was never closed", .{});
         const at = self.peek().offset;
@@ -227,7 +227,7 @@ fn function(self: *Parser) Error!ast.Function {
     const name = try self.expect(.identifier);
     _ = try self.expect(.l_paren);
 
-    var params: std.ArrayListUnmanaged(ast.Parameter) = .empty;
+    var params: std.ArrayList(ast.Parameter) = .empty;
     if (!self.check(.r_paren)) {
         while (true) {
             const param_at = self.peek().offset;
@@ -291,7 +291,7 @@ fn arrayLength(self: *Parser) Error!u32 {
 
 fn block(self: *Parser) Error![]ast.Stmt {
     const open = try self.expect(.l_brace);
-    var statements: std.ArrayListUnmanaged(ast.Stmt) = .empty;
+    var statements: std.ArrayList(ast.Stmt) = .empty;
     while (!self.check(.r_brace)) {
         if (self.check(.eof)) return self.fail(open.offset, "this block was never closed", .{});
         try statements.append(self.arena, try self.statement());
@@ -585,7 +585,7 @@ fn primary(self: *Parser) Error!*ast.Expr {
                 return self.node(token.offset, .{ .name = .{ .text = token.bytes } });
             }
             _ = self.advance();
-            var args: std.ArrayListUnmanaged(*ast.Expr) = .empty;
+            var args: std.ArrayList(*ast.Expr) = .empty;
             if (!self.check(.r_paren)) {
                 while (true) {
                     try args.append(self.arena, try self.expression());
@@ -643,7 +643,7 @@ fn expectRefused(source: []const u8, wanted: []const u8) !void {
         return error.TestUnexpectedResult;
     } else |err| {
         try testing.expectEqual(error.ParseFailed, err);
-        if (std.mem.indexOf(u8, writer.buffered(), wanted) == null) {
+        if (std.mem.find(u8, writer.buffered(), wanted) == null) {
             std.debug.print("expected `{s}` in:\n{s}\n", .{ wanted, writer.buffered() });
             return error.TestUnexpectedResult;
         }

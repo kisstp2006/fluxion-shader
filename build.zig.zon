@@ -3,7 +3,7 @@
 .{
     .name = .fluxion_shader,
     .version = "0.1.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .fingerprint = 0x3900ee3c124ca116,
     .dependencies = .{
         // The cursor the lexer reads with, and the line-and-column a

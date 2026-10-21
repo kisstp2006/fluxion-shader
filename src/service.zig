@@ -11,6 +11,7 @@
 //! A declaration's doc is the `//` comment on the lines right above it.
 
 const std = @import("std");
+const fx_meta = @import("fx_meta.zig");
 const Allocator = std.mem.Allocator;
 const root = @import("root.zig");
 const ast = @import("ast.zig");
@@ -28,7 +29,7 @@ pub const constants = [_][]const u8{ "true", "false" };
 
 /// Every type's name, `void` to `texture2d_shadow`.
 pub const types = blk: {
-    const fields = @typeInfo(ast.Type).@"enum".fields;
+    const fields = fx_meta.enumFields(@typeInfo(ast.Type).@"enum");
     var names: [fields.len][]const u8 = undefined;
     for (fields, 0..) |f, i| names[i] = f.name;
     break :blk names;
@@ -173,10 +174,10 @@ fn scan(arena: Allocator, source: []const u8) Allocator.Error![]const Lexeme {
             continue;
         }
         if (std.mem.startsWith(u8, source[at..], "//")) {
-            at = std.mem.indexOfScalarPos(u8, source, at, '\n') orelse source.len;
+            at = std.mem.findScalarPos(u8, source, at, '\n') orelse source.len;
             try out.append(arena, .{ .kind = .comment, .start = @intCast(start), .end = @intCast(at) });
         } else if (std.mem.startsWith(u8, source[at..], "/*")) {
-            at = if (std.mem.indexOfPos(u8, source, at + 2, "*/")) |close| close + 2 else source.len;
+            at = if (std.mem.findPos(u8, source, at + 2, "*/")) |close| close + 2 else source.len;
             try out.append(arena, .{ .kind = .comment, .start = @intCast(start), .end = @intCast(at) });
         } else if (isWordStart(c)) {
             while (at < source.len and isWordChar(source[at])) at += 1;
@@ -219,11 +220,11 @@ pub const Declaration = struct {
     /// How it is shown: `uniform Look`, `varying vec2 UV`, `float mix2(float a)`.
     pub fn detail(self: Declaration, arena: Allocator) Allocator.Error![]const u8 {
         return switch (self.kind) {
-            .block => std.fmt.allocPrint(arena, "uniform {s}", .{self.name}),
-            .attribute, .varying => std.fmt.allocPrint(arena, "{s} {s} {s}", .{ @tagName(self.kind), self.type_name, self.name }),
-            .constant => std.fmt.allocPrint(arena, "const {s} {s}", .{ self.type_name, self.name }),
-            .function => std.fmt.allocPrint(arena, "{s} {s}({s})", .{ self.type_name, self.name, self.params }),
-            else => std.fmt.allocPrint(arena, "{s} {s}", .{ self.type_name, self.name }),
+            .block => arena.print("uniform {s}", .{self.name}),
+            .attribute, .varying => arena.print("{s} {s} {s}", .{ @tagName(self.kind), self.type_name, self.name }),
+            .constant => arena.print("const {s} {s}", .{ self.type_name, self.name }),
+            .function => arena.print("{s} {s}({s})", .{ self.type_name, self.name, self.params }),
+            else => arena.print("{s} {s}", .{ self.type_name, self.name }),
         };
     }
 
@@ -401,7 +402,7 @@ fn docAbove(arena: Allocator, source: []const u8, lexemes: []const Lexeme, index
 
 fn lineStart(source: []const u8, offset: u32) u32 {
     const at = @min(offset, source.len);
-    return if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |nl| @intCast(nl + 1) else 0;
+    return if (std.mem.findScalarLast(u8, source[0..at], '\n')) |nl| @intCast(nl + 1) else 0;
 }
 
 /// The declaration a name at `offset` means: the innermost one it can see.
@@ -546,7 +547,7 @@ pub fn complete(arena: Allocator, source: []const u8, offset: u32, analysis: *co
     for (builtin_docs) |b| try items.append(arena, .{
         .label = b.name,
         .kind = .builtin,
-        .detail = try std.fmt.allocPrint(arena, "{s}({s})", .{ b.name, b.params }),
+        .detail = try arena.print("{s}({s})", .{ b.name, b.params }),
         .doc = b.doc,
         .rank = 2,
     });
@@ -572,9 +573,9 @@ fn itemKindOf(kind: DeclarationKind) ItemKind {
 
 fn inComment(source: []const u8, at: usize) bool {
     const line = source[lineStart(source, @intCast(at))..at];
-    if (std.mem.indexOf(u8, line, "//") != null) return true;
-    const opened = std.mem.lastIndexOf(u8, source[0..at], "/*") orelse return false;
-    return std.mem.indexOfPos(u8, source[0..at], opened, "*/") == null;
+    if (std.mem.find(u8, line, "//") != null) return true;
+    const opened = std.mem.findLast(u8, source[0..at], "/*") orelse return false;
+    return std.mem.findPos(u8, source[0..at], opened, "*/") == null;
 }
 
 pub const Signature = struct {
@@ -625,12 +626,12 @@ pub fn signature(arena: Allocator, source: []const u8, offset: u32, analysis: *c
         doc = d.doc;
     } else return null;
 
-    const label = try std.fmt.allocPrint(arena, "{s}({s})", .{ name, params_text });
+    const label = try arena.print("{s}({s})", .{ name, params_text });
     var spans: std.ArrayList([2]u32) = .empty;
     var from: u32 = @intCast(name.len + 1);
     var rest = params_text;
     while (rest.len > 0) {
-        const comma = std.mem.indexOf(u8, rest, ", ") orelse rest.len;
+        const comma = std.mem.find(u8, rest, ", ") orelse rest.len;
         try spans.append(arena, .{ from, from + @as(u32, @intCast(comma)) });
         if (comma == rest.len) break;
         from += @intCast(comma + 2);
@@ -657,7 +658,7 @@ pub fn hover(arena: Allocator, source: []const u8, offset: u32, analysis: *const
     if (start == end or !isWordStart(source[start])) return null;
     const word = source[start..end];
     const span: [2]u32 = .{ @intCast(start), @intCast(end) };
-    if (builtinDoc(word)) |b| return .{ .start = span[0], .end = span[1], .code = try std.fmt.allocPrint(arena, "{s}({s})", .{ b.name, b.params }), .doc = b.doc };
+    if (builtinDoc(word)) |b| return .{ .start = span[0], .end = span[1], .code = try arena.print("{s}({s})", .{ b.name, b.params }), .doc = b.doc };
     if (docOf(&type_docs, word) orelse docOf(&keyword_docs, word) orelse docOf(&outputs, word)) |w| {
         return .{ .start = span[0], .end = span[1], .code = w.detail, .doc = w.doc };
     }
@@ -705,7 +706,7 @@ test "every builtin has what it takes and what it does" {
         }
     }
     try testing.expectEqual(builtins.table.len, builtin_docs.len);
-    try testing.expectEqual(@typeInfo(ast.Type).@"enum".fields.len, type_docs.len);
+    try testing.expectEqual(fx_meta.enumFields(@typeInfo(ast.Type).@"enum").len, type_docs.len);
 }
 
 test "what a source declares is found, with its scope and the doc above it" {
@@ -734,8 +735,8 @@ test "what a source declares is found, with its scope and the doc above it" {
     try testing.expectEqualStrings("How much of the tint.", a.declarations[1].doc.?);
     try testing.expectEqualStrings("vec4 colour, float amount", a.declarations[6].params);
     // A parameter is seen in its function's body and not in the fragment stage.
-    const in_body: u32 = @intCast(std.mem.indexOf(u8, example, "colour * amount").?);
-    const in_stage: u32 = @intCast(std.mem.indexOf(u8, example, "target").?);
+    const in_body: u32 = @intCast(std.mem.find(u8, example, "colour * amount").?);
+    const in_stage: u32 = @intCast(std.mem.find(u8, example, "target").?);
     try testing.expect(declarationOf(a.declarations, "amount", in_body) != null);
     try testing.expect(declarationOf(a.declarations, "amount", in_stage) == null);
 }
@@ -758,7 +759,7 @@ test "names are coloured by what they are, and the comments are kept" {
         .{ "/* a comment */", .comment },
         .{ "2.0", .number },
     }) |w| {
-        const at: u32 = @intCast(std.mem.lastIndexOf(u8, example, w[0]).?);
+        const at: u32 = @intCast(std.mem.findLast(u8, example, w[0]).?);
         const found = for (a.tokens) |t| {
             if (t.start == at) break t;
         } else return error.TestExpectedEqual;
@@ -785,7 +786,7 @@ test "completions offer what the caret can see, and components after a point" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = try analyze(testing.allocator, arena.allocator(), example);
-    const in_stage: u32 = @intCast(std.mem.indexOf(u8, example, "target =").?);
+    const in_stage: u32 = @intCast(std.mem.find(u8, example, "target =").?);
     const found = (try complete(arena.allocator(), example, in_stage + 2, &a)).?;
     try testing.expectEqual(in_stage, found.start);
     var labels: std.ArrayList([]const u8) = .empty;
@@ -797,7 +798,7 @@ test "completions offer what the caret can see, and components after a point" {
     }
     for (labels.items) |l| try testing.expect(!std.mem.eql(u8, l, "amount"));
 
-    const dot: u32 = @intCast(std.mem.indexOf(u8, example, "uv)").? + 2);
+    const dot: u32 = @intCast(std.mem.find(u8, example, "uv)").? + 2);
     const source = try std.mem.concat(arena.allocator(), u8, &.{ example[0..dot], ".", example[dot..] });
     const parts = (try complete(arena.allocator(), source, dot + 1, &a)).?;
     try testing.expectEqual(ItemKind.swizzle, parts.items[0].kind);
@@ -808,20 +809,20 @@ test "a call's signature marks the argument the caret is at, and a hover says wh
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = try analyze(testing.allocator, arena.allocator(), example);
-    const second: u32 = @intCast(std.mem.indexOf(u8, example, "brighten(seen, 2.0)").? + 15);
+    const second: u32 = @intCast(std.mem.find(u8, example, "brighten(seen, 2.0)").? + 15);
     const inner = (try signature(arena.allocator(), example, second, &a)).?;
     try testing.expectEqualStrings("brighten(vec4 colour, float amount)", inner.label);
     try testing.expectEqual(@as(u32, 1), inner.active);
     try testing.expectEqualStrings("float amount", inner.label[inner.params[1][0]..inner.params[1][1]]);
-    const third: u32 = @intCast(std.mem.indexOf(u8, example, "strength);").?);
+    const third: u32 = @intCast(std.mem.find(u8, example, "strength);").?);
     const outer = (try signature(arena.allocator(), example, third, &a)).?;
     try testing.expectEqualStrings("mix(a, b, t)", outer.label);
     try testing.expectEqual(@as(u32, 2), outer.active);
 
-    const on_field: u32 = @intCast(std.mem.lastIndexOf(u8, example, "strength").? + 2);
+    const on_field: u32 = @intCast(std.mem.findLast(u8, example, "strength").? + 2);
     const shown = (try hover(arena.allocator(), example, on_field, &a)).?;
     try testing.expectEqualStrings("float strength", shown.code);
     try testing.expectEqualStrings("How much of the tint.", shown.doc.?);
-    const on_builtin: u32 = @intCast(std.mem.indexOf(u8, example, "mix").? + 1);
+    const on_builtin: u32 = @intCast(std.mem.find(u8, example, "mix").? + 1);
     try testing.expectEqualStrings("mix(a, b, t)", (try hover(arena.allocator(), example, on_builtin, &a)).?.code);
 }

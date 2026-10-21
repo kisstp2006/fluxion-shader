@@ -20,6 +20,7 @@
 //! Only tests use this file; nothing in the library imports it.
 
 const std = @import("std");
+const fx_meta = @import("fx_meta.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const testing = std.testing;
@@ -44,7 +45,7 @@ pub const Tool = enum {
 /// which neither `PATH` nor `VULKAN_SDK` says.
 const default_sdk_bin = "C:\\VulkanSDK\\1.4.350.0\\Bin";
 
-const tool_count = @typeInfo(Tool).@"enum".fields.len;
+const tool_count = fx_meta.enumFields(@typeInfo(Tool).@"enum").len;
 
 // Found once per run, and kept for the life of the process. The strings are
 // not the testing allocator's, which would call them leaks.
@@ -53,22 +54,22 @@ var located: [tool_count]?[]const u8 = @splat(null);
 
 /// What to run for `tool`, or null if it is nowhere.
 pub fn find(tool: Tool) ?[]const u8 {
-    const slot = @intFromEnum(tool);
+    const slot = @backingInt(tool);
     if (searched[slot]) return located[slot];
     searched[slot] = true;
 
     const keep = std.heap.page_allocator;
-    const exe = if (builtin.os.tag == .windows) ".exe" else "";
-    const bare = std.fmt.allocPrint(keep, "{s}{s}", .{ tool.stem(), exe }) catch return null;
+    const exe = if (builtin.target.os.tag == .windows) ".exe" else "";
+    const bare = keep.print("{s}{s}", .{ tool.stem(), exe }) catch return null;
 
     var candidates: [3]?[]const u8 = .{ bare, null, null };
     if (testing.environ.getAlloc(keep, "VULKAN_SDK")) |sdk| {
-        candidates[1] = std.fmt.allocPrint(keep, "{s}{c}Bin{c}{s}{s}", .{
-            sdk, std.fs.path.sep, std.fs.path.sep, tool.stem(), exe,
+        candidates[1] = keep.print("{s}{c}Bin{c}{s}{s}", .{
+            sdk, std.Io.Dir.path.sep, std.Io.Dir.path.sep, tool.stem(), exe,
         }) catch null;
     } else |_| {}
-    if (builtin.os.tag == .windows) {
-        candidates[2] = std.fmt.allocPrint(keep, "{s}\\{s}{s}", .{ default_sdk_bin, tool.stem(), exe }) catch null;
+    if (builtin.target.os.tag == .windows) {
+        candidates[2] = keep.print("{s}\\{s}{s}", .{ default_sdk_bin, tool.stem(), exe }) catch null;
     }
 
     for (candidates) |candidate| {
@@ -125,7 +126,7 @@ pub fn runAll(gpa: std.mem.Allocator, dir: Io.Dir, jobs: []const Job) ![]Outcome
 
     for (jobs, 0..) |job, index| {
         var name: [32]u8 = undefined;
-        const log_name = try std.fmt.bufPrint(&name, "tool-{d}.log", .{index});
+        const log_name = try std.mem.print(&name, "tool-{d}.log", .{index});
         const log_file = try dir.createFile(io, log_name, .{});
         defer log_file.close(io);
 
@@ -145,7 +146,7 @@ pub fn runAll(gpa: std.mem.Allocator, dir: Io.Dir, jobs: []const Job) ![]Outcome
     for (children, outcomes, 0..) |*child, *outcome, index| {
         const term = try child.*.?.wait(io);
         var name: [32]u8 = undefined;
-        const log_name = try std.fmt.bufPrint(&name, "tool-{d}.log", .{index});
+        const log_name = try std.mem.print(&name, "tool-{d}.log", .{index});
         outcome.* = .{
             .ok = switch (term) {
                 .exited => |code| code == 0,
@@ -264,13 +265,13 @@ pub fn checkShaderWith(
         .{ .label = "fragment", .words = words.fragment, .hlsl = module.hlsl.fragment, .sm6 = "ps_6_0", .sm51 = "ps_5_1" },
     };
     for (stages) |stage| {
-        const spv_name = try std.fmt.allocPrint(a, "{s}.spv", .{stage.label});
+        const spv_name = try a.print("{s}.spv", .{stage.label});
         try tmp.dir.writeFile(io, .{ .sub_path = spv_name, .data = std.mem.sliceAsBytes(stage.words) });
-        const spv_path = try std.fs.path.join(a, &.{ root, spv_name });
+        const spv_path = try std.Io.Dir.path.join(a, &.{ root, spv_name });
 
         if (run_val) {
             try jobs.append(gpa, .{ .tool = .spirv_val, .args = try dupeArgs(a, &.{ "--target-env", "vulkan1.0", spv_path }) });
-            try labels.append(gpa, try std.fmt.allocPrint(a, "spirv-val on the {s} module", .{stage.label}));
+            try labels.append(gpa, try a.print("spirv-val on the {s} module", .{stage.label}));
         }
         if (run_cross) {
             // Three independent writers of three languages: if they can all
@@ -286,18 +287,18 @@ pub fn checkShaderWith(
                 args[0] = spv_path;
                 @memcpy(args[1..], mode);
                 try jobs.append(gpa, .{ .tool = .spirv_cross, .args = args });
-                try labels.append(gpa, try std.fmt.allocPrint(a, "spirv-cross {s} on the {s} module", .{ mode[0], stage.label }));
+                try labels.append(gpa, try a.print("spirv-cross {s} on the {s} module", .{ mode[0], stage.label }));
             }
         }
         if (run_dxc) {
-            const hlsl_name = try std.fmt.allocPrint(a, "{s}.hlsl", .{stage.label});
+            const hlsl_name = try a.print("{s}.hlsl", .{stage.label});
             try tmp.dir.writeFile(io, .{ .sub_path = hlsl_name, .data = stage.hlsl });
-            const hlsl_path = try std.fs.path.join(a, &.{ root, hlsl_name });
+            const hlsl_path = try std.Io.Dir.path.join(a, &.{ root, hlsl_name });
             for ([_][]const u8{ stage.sm6, stage.sm51 }) |profile| {
-                const out_name = try std.fmt.allocPrint(a, "{s}-{s}.bin", .{ stage.label, profile });
-                const out_path = try std.fs.path.join(a, &.{ root, out_name });
+                const out_name = try a.print("{s}-{s}.bin", .{ stage.label, profile });
+                const out_path = try std.Io.Dir.path.join(a, &.{ root, out_name });
                 try jobs.append(gpa, .{ .tool = .dxc, .args = try dupeArgs(a, &.{ "-T", profile, "-E", "main", hlsl_path, "-Fo", out_path }) });
-                try labels.append(gpa, try std.fmt.allocPrint(a, "dxc -T {s} on the {s} HLSL", .{ profile, stage.label }));
+                try labels.append(gpa, try a.print("dxc -T {s} on the {s} HLSL", .{ profile, stage.label }));
             }
         }
     }
@@ -330,7 +331,7 @@ pub fn dxcListing(gpa: std.mem.Allocator, hlsl: []const u8, profile: []const u8)
     try tmp.dir.writeFile(io, .{ .sub_path = "listing.hlsl", .data = hlsl });
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const path = try std.fs.path.join(arena.allocator(), &.{
+    const path = try std.Io.Dir.path.join(arena.allocator(), &.{
         try tmp.dir.realPathFileAlloc(io, ".", arena.allocator()), "listing.hlsl",
     });
 

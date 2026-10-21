@@ -181,7 +181,7 @@ pub fn tokenize(
     source: []const u8,
     failure: *Failure,
 ) (Error || std.mem.Allocator.Error)![]Token {
-    var tokens: std.ArrayListUnmanaged(Token) = .empty;
+    var tokens: std.ArrayList(Token) = .empty;
     errdefer tokens.deinit(gpa);
 
     var parser: text.Parser = .init(source);

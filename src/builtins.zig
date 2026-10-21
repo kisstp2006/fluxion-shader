@@ -32,6 +32,7 @@
 //! `dot`) a named recipe, which the emitter owns.
 
 const std = @import("std");
+const fx_meta = @import("fx_meta.zig");
 const ast = @import("ast.zig");
 const op = @import("spirv/op.zig");
 
@@ -262,12 +263,12 @@ pub const table = [_]Row{
 
 /// Which row is each builtin's, by the builtin's number. Built once, at
 /// compile time, from the table above.
-const index_of: [@typeInfo(Builtin).@"enum".fields.len]u8 = blk: {
+const index_of: [fx_meta.enumFields(@typeInfo(Builtin).@"enum").len]u8 = blk: {
     @setEvalBranchQuota(20_000);
-    const fields = @typeInfo(Builtin).@"enum".fields;
+    const fields = fx_meta.enumFields(@typeInfo(Builtin).@"enum");
     var index: [fields.len]u8 = undefined;
     for (fields, 0..) |field, slot| {
-        const builtin: Builtin = @enumFromInt(field.value);
+        const builtin: Builtin = @fromBackingInt(field.value);
         var found: ?u8 = null;
         for (table, 0..) |row_, at| {
             if (row_.builtin != builtin) continue;
@@ -290,7 +291,7 @@ const index_of: [@typeInfo(Builtin).@"enum".fields.len]u8 = blk: {
 /// The row of a builtin. Every builtin has exactly one, which the build
 /// checks rather than the caller.
 pub fn row(builtin: Builtin) *const Row {
-    return &table[index_of[@intFromEnum(builtin)]];
+    return &table[index_of[@backingInt(builtin)]];
 }
 
 /// The builtin called `name`, or null. The table is the one place names
@@ -352,13 +353,13 @@ pub fn writeCall(
 const testing = std.testing;
 
 test "every builtin has exactly one row, under its own name" {
-    inline for (@typeInfo(Builtin).@"enum".fields) |field| {
-        const builtin: Builtin = @enumFromInt(field.value);
+    inline for (fx_meta.enumFields(@typeInfo(Builtin).@"enum")) |field| {
+        const builtin: Builtin = @fromBackingInt(field.value);
         const found = row(builtin);
         try testing.expectEqual(builtin, found.builtin);
         try testing.expectEqualStrings(field.name, found.name);
     }
-    try testing.expectEqual(@typeInfo(Builtin).@"enum".fields.len, table.len);
+    try testing.expectEqual(fx_meta.enumFields(@typeInfo(Builtin).@"enum").len, table.len);
 }
 
 test "a name finds its row" {

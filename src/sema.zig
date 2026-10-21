@@ -36,7 +36,7 @@ const Sema = @This();
 arena: Allocator,
 program: *ast.Program,
 diagnostics: *Diagnostics,
-locals: std.ArrayListUnmanaged(Local) = .empty,
+locals: std.ArrayList(Local) = .empty,
 depth: u32 = 0,
 where: Where = .function,
 returns: ast.Type = .void,
@@ -506,7 +506,7 @@ fn checkName(self: *Sema, text: []const u8, offset: u32) void {
         return;
     }
     // GLSL keeps every name with two underscores in a row for itself.
-    if (std.mem.indexOf(u8, text, "__") != null) {
+    if (std.mem.find(u8, text, "__") != null) {
         self.diagnostics.report(offset, "`{s}` has two underscores in a row, which GLSL keeps for itself", .{text});
         return;
     }
@@ -931,9 +931,9 @@ fn fieldExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
     const width = base.components();
     var set: ?[]const u8 = null;
     for (letters) |letter| {
-        const from: []const u8 = if (std.mem.indexOfScalar(u8, "xyzw", letter) != null)
+        const from: []const u8 = if (std.mem.findScalar(u8, "xyzw", letter) != null)
             "xyzw"
-        else if (std.mem.indexOfScalar(u8, "rgba", letter) != null)
+        else if (std.mem.findScalar(u8, "rgba", letter) != null)
             "rgba"
         else {
             self.diagnostics.report(expr.offset, "`{c}` is not a component; they are `xyzw` or `rgba`", .{letter});
@@ -946,7 +946,7 @@ fn fieldExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
             }
         } else set = from;
 
-        const at = std.mem.indexOfScalar(u8, from, letter).?;
+        const at = std.mem.findScalar(u8, from, letter).?;
         if (at >= width) {
             self.diagnostics.report(expr.offset, "a {s} has no `{c}`", .{ base.glsl(), letter });
             return .void;

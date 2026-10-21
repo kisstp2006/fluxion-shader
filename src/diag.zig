@@ -66,7 +66,7 @@ pub fn report(
     if (self.kept) |kept| {
         var parser: text.Parser = .init(self.source);
         const at = parser.locationAt(offset);
-        const message = std.fmt.allocPrint(kept.gpa, fmt, args) catch return;
+        const message = kept.gpa.print(fmt, args) catch return;
         kept.list.append(kept.gpa, .{ .offset = offset, .line = @intCast(at.line), .column = @intCast(at.column), .message = message }) catch {};
     }
 }
@@ -94,8 +94,8 @@ fn write(self: *Diagnostics, offset: u32, comptime fmt: []const u8, args: anytyp
 /// The line `offset` falls on, without its terminator.
 fn lineAt(source: []const u8, offset: u32) struct { bytes: []const u8 } {
     const at = @min(offset, source.len);
-    const start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |nl| nl + 1 else 0;
-    const end = std.mem.indexOfScalarPos(u8, source, at, '\n') orelse source.len;
+    const start = if (std.mem.findScalarLast(u8, source[0..at], '\n')) |nl| nl + 1 else 0;
+    const end = std.mem.findScalarPos(u8, source, at, '\n') orelse source.len;
     return .{ .bytes = std.mem.trimEnd(u8, source[start..end], "\r") };
 }
 
@@ -121,7 +121,7 @@ test "a message points at the line and the column it happened on" {
     var diagnostics: Diagnostics = .init(source, &writer);
 
     // The `n` of `nonsense`, which is on line 2.
-    const offset: u32 = @intCast(std.mem.indexOf(u8, source, "nonsense").?);
+    const offset: u32 = @intCast(std.mem.find(u8, source, "nonsense").?);
     diagnostics.report(offset, "`{s}` is not anything this shader declared", .{"nonsense"});
 
     try testing.expect(diagnostics.failed());
@@ -140,8 +140,8 @@ test "a second message is separated from the first" {
     diagnostics.report(0, "first", .{});
     diagnostics.report(2, "second", .{});
     try testing.expectEqual(@as(usize, 2), diagnostics.count);
-    try testing.expect(std.mem.indexOf(u8, writer.buffered(), "1:1: first") != null);
-    try testing.expect(std.mem.indexOf(u8, writer.buffered(), "2:1: second") != null);
+    try testing.expect(std.mem.find(u8, writer.buffered(), "1:1: first") != null);
+    try testing.expect(std.mem.find(u8, writer.buffered(), "2:1: second") != null);
 }
 
 test "messages are kept as data too, when asked" {

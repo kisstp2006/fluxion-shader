@@ -118,13 +118,13 @@ pub fn verify(gpa: Allocator, words: []const u32, log: *std.Io.Writer) Error!voi
         // is in the types section at module scope and in a function inside
         // one, and a function is the last section there is.
         const this_section: op.Section = if (in_function) .functions else op.section(instruction.op);
-        if (@intFromEnum(this_section) < @intFromEnum(section)) {
+        if (@backingInt(this_section) < @backingInt(section)) {
             log.print("instruction {d} ({t}): a {t} instruction after {t} ones\n", .{
                 index, instruction.op, this_section, section,
             }) catch {};
             problems += 1;
         }
-        section = @enumFromInt(@max(@intFromEnum(section), @intFromEnum(this_section)));
+        section = @fromBackingInt(@max(@backingInt(section), @backingInt(this_section)));
 
         if (info.has_type) {
             if (!markUsed(w[at], bound, used, log, index)) problems += 1;
@@ -339,7 +339,7 @@ pub fn uniformBlocks(a: Allocator, words: []const u32) Error![]const BlockLayout
     while (try iterator.next()) |instruction| {
         const w = instruction.words;
         switch (instruction.op) {
-            .decorate => switch (@as(op.Decoration, @enumFromInt(w[2]))) {
+            .decorate => switch (@as(op.Decoration, @fromBackingInt(w[2]))) {
                 .block => if (structs.getPtr(w[1])) |entry| {
                     entry.is_block = true;
                 },
@@ -349,7 +349,7 @@ pub fn uniformBlocks(a: Allocator, words: []const u32) Error![]const BlockLayout
             },
             .member_decorate => if (structs.getPtr(w[1])) |entry| {
                 const member = &entry.members.items[w[2]];
-                switch (@as(op.Decoration, @enumFromInt(w[3]))) {
+                switch (@as(op.Decoration, @fromBackingInt(w[3]))) {
                     .offset => member.offset = w[4],
                     .col_major => member.col_major = true,
                     .matrix_stride => member.matrix_stride = w[4],
@@ -365,7 +365,7 @@ pub fn uniformBlocks(a: Allocator, words: []const u32) Error![]const BlockLayout
     while (try iterator.next()) |instruction| {
         const w = instruction.words;
         if (instruction.op != .variable) continue;
-        if (w[3] != @intFromEnum(op.StorageClass.uniform)) continue;
+        if (w[3] != @backingInt(op.StorageClass.uniform)) continue;
         const pointee = pointers.get(w[1]) orelse continue;
         const entry = structs.get(pointee) orelse continue;
         if (!entry.is_block) continue;
@@ -409,7 +409,7 @@ test "an id that is used and never defined is found" {
         2 << 16 | 17, 1,              3 << 16 | 5, 1, 'x',
     };
     try testing.expectError(error.Invalid, verify(testing.allocator, &words, &log));
-    try testing.expect(std.mem.indexOf(u8, log.buffered(), "never defined") != null);
+    try testing.expect(std.mem.find(u8, log.buffered(), "never defined") != null);
 }
 
 test "sections out of order are found" {
@@ -421,5 +421,5 @@ test "sections out of order are found" {
         3 << 16 | 14, 0,              1, 2 << 16 | 17, 1,
     };
     try testing.expectError(error.Invalid, verify(testing.allocator, &words, &log));
-    try testing.expect(std.mem.indexOf(u8, log.buffered(), "after") != null);
+    try testing.expect(std.mem.find(u8, log.buffered(), "after") != null);
 }

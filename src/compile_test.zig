@@ -50,7 +50,7 @@ fn expectRefused(source: []const u8, wanted: []const u8) !void {
         return error.TestUnexpectedResult;
     } else |err| {
         try testing.expectEqual(shader.Error.CompileFailed, err);
-        if (std.mem.indexOf(u8, log.written(), wanted) == null) {
+        if (std.mem.find(u8, log.written(), wanted) == null) {
             std.debug.print("\nexpected `{s}` in:\n{s}\n", .{ wanted, log.written() });
             return error.TestUnexpectedResult;
         }
@@ -58,14 +58,14 @@ fn expectRefused(source: []const u8, wanted: []const u8) !void {
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
-    if (std.mem.indexOf(u8, haystack, needle) == null) {
+    if (std.mem.find(u8, haystack, needle) == null) {
         std.debug.print("\nexpected `{s}` in:\n{s}\n", .{ needle, haystack });
         return error.TestUnexpectedResult;
     }
 }
 
 fn expectMissing(haystack: []const u8, needle: []const u8) !void {
-    if (std.mem.indexOf(u8, haystack, needle) != null) {
+    if (std.mem.find(u8, haystack, needle) != null) {
         std.debug.print("\ndid not expect `{s}` in:\n{s}\n", .{ needle, haystack });
         return error.TestUnexpectedResult;
     }
@@ -676,10 +676,10 @@ test "a depth-only shader gives no colour, in any language, and still discards" 
     };
     defer module.deinit();
     try testing.expect(module.depth_only);
-    try testing.expect(std.mem.indexOf(u8, module.glsl.fragment, "out vec4") == null);
-    try testing.expect(std.mem.indexOf(u8, module.glsl_es.fragment, "out vec4") == null);
+    try testing.expect(std.mem.find(u8, module.glsl.fragment, "out vec4") == null);
+    try testing.expect(std.mem.find(u8, module.glsl_es.fragment, "out vec4") == null);
     try expectContains(module.hlsl.fragment, "void main(");
-    try testing.expect(std.mem.indexOf(u8, module.hlsl.fragment, "SV_TARGET") == null);
+    try testing.expect(std.mem.find(u8, module.hlsl.fragment, "SV_TARGET") == null);
     try expectContains(module.glsl.fragment, "discard;");
     try toolchain.checkShaderWith(testing.allocator, "a depth-only shader", source, true, .{}, .{ .depth_only = true });
 
@@ -818,8 +818,8 @@ test "every word a target keeps is refused as a name, wherever it is declared" {
             \\fragment {{ target = vec4({s}(0.5)); }}
         }) |shape| {
             var source: [256]u8 = undefined;
-            const text = try std.fmt.bufPrint(&source, shape, .{ word, word });
-            const wanted = if (std.mem.indexOf(u8, word, "__") != null) "two underscores in a row" else "means something to GLSL or to HLSL";
+            const text = try std.mem.print(&source, shape, .{ word, word });
+            const wanted = if (std.mem.find(u8, word, "__") != null) "two underscores in a row" else "means something to GLSL or to HLSL";
             try expectRefused(text, wanted);
         }
     }
@@ -830,7 +830,7 @@ test "a name only like a word a target keeps is a name" {
     // word inside them.
     for ([_][]const u8{ "noise", "dst", "lit", "packedColor", "samplerIndex", "imageCount", "vec5", "mat2x5", "float5", "a_b" }) |word| {
         var source: [256]u8 = undefined;
-        const text = try std.fmt.bufPrint(&source,
+        const text = try std.mem.print(&source,
             \\vertex {{ position = vec4(1.0); }}
             \\fragment {{ float {s} = 0.5; target = vec4({s}); }}
         , .{ word, word });
@@ -850,7 +850,7 @@ test "a precision is not a name" {
     // rather than this library's about the line that caused it.
     for ([_][]const u8{ "lowp", "mediump", "highp" }) |word| {
         var source: [128]u8 = undefined;
-        const text = try std.fmt.bufPrint(&source,
+        const text = try std.mem.print(&source,
             \\attribute vec2 {s} : 0;
             \\vertex {{ position = vec4({s}, 0.0, 1.0); }}
             \\fragment {{ target = vec4(1.0); }}
@@ -964,8 +964,8 @@ test "a field says what it holds until the program says otherwise" {
     try testing.expectEqual(@as(?[]const f32, null), look.fields[5].default);
 
     // Nothing of it is written out: a block has nowhere to keep it.
-    try testing.expect(std.mem.indexOf(u8, module.glsl.vertex, "0.5") == null);
-    try testing.expect(std.mem.indexOf(u8, module.hlsl.fragment, "0.5") == null);
+    try testing.expect(std.mem.find(u8, module.glsl.vertex, "0.5") == null);
+    try testing.expect(std.mem.find(u8, module.hlsl.fragment, "0.5") == null);
 }
 
 test "a field's first value is numbers of its own type" {

@@ -95,6 +95,7 @@
 //! memory of the allocator given.
 
 const std = @import("std");
+const fx_meta = @import("fx_meta.zig");
 const Allocator = std.mem.Allocator;
 
 const ast = @import("ast.zig");
@@ -217,7 +218,7 @@ const Local = struct {
     depth: u32,
 };
 
-const type_count = @typeInfo(ast.Type).@"enum".fields.len;
+const type_count = fx_meta.enumFields(@typeInfo(ast.Type).@"enum").len;
 
 const Emitter = struct {
     b: *Builder,
@@ -302,7 +303,7 @@ const Emitter = struct {
     fn writeEntryPoint(self: *Emitter, main_id: u32) Error!void {
         var words: Builder.Words = .empty;
         const model: op.ExecutionModel = if (self.stage == .vertex) .vertex else .fragment;
-        try words.append(self.a(), @intFromEnum(model));
+        try words.append(self.a(), @backingInt(model));
         try words.append(self.a(), main_id);
         try self.b.appendString(&words, "main");
         try words.appendSlice(self.a(), self.interface.items);
@@ -310,7 +311,7 @@ const Emitter = struct {
 
         if (self.stage == .fragment) {
             try self.b.emit(&self.b.execution_modes, .execution_mode, &.{
-                main_id, @intFromEnum(op.ExecutionMode.origin_upper_left),
+                main_id, @backingInt(op.ExecutionMode.origin_upper_left),
             });
         }
         if (self.names) try self.b.name(main_id, "main");
@@ -321,7 +322,7 @@ const Emitter = struct {
     // ---------------------------------------------------------------------
 
     fn typeId(self: *Emitter, ty: ast.Type) Allocator.Error!u32 {
-        const slot = &self.type_ids[@intFromEnum(ty)];
+        const slot = &self.type_ids[@backingInt(ty)];
         if (slot.* != 0) return slot.*;
         const id: u32 = switch (ty) {
             .void => try self.b.intern(.type_void, &.{}),
@@ -341,12 +342,12 @@ const Emitter = struct {
                 // read wants.
                 const image = try self.b.intern(.type_image, &.{
                     try self.typeId(.float),
-                    @intFromEnum(op.Dim.@"2d"),
+                    @backingInt(op.Dim.@"2d"),
                     @intFromBool(ty == .texture2d_shadow), // a depth image
                     0, // not arrayed
                     0, // not multisampled
                     1, // used with a sampler
-                    @intFromEnum(op.ImageFormat.unknown),
+                    @backingInt(op.ImageFormat.unknown),
                 });
                 break :blk try self.b.intern(.type_sampled_image, &.{image});
             },
@@ -370,7 +371,7 @@ const Emitter = struct {
     }
 
     fn pointerTo(self: *Emitter, class: op.StorageClass, ty: u32) Allocator.Error!u32 {
-        return self.b.intern(.type_pointer, &.{ @intFromEnum(class), ty });
+        return self.b.intern(.type_pointer, &.{ @backingInt(class), ty });
     }
 
     /// A vector of `width` bools, which a select on a vector wants for its
@@ -404,7 +405,7 @@ const Emitter = struct {
     /// A module-scope variable, with a fresh id.
     fn globalVariable(self: *Emitter, class: op.StorageClass, ty: u32) Allocator.Error!u32 {
         const pointer = try self.pointerTo(class, ty);
-        return self.b.emitResult(&self.b.globals, .variable, pointer, &.{@intFromEnum(class)});
+        return self.b.emitResult(&self.b.globals, .variable, pointer, &.{@backingInt(class)});
     }
 
     fn declareInterface(self: *Emitter) Error!void {
@@ -436,7 +437,7 @@ const Emitter = struct {
 
         if (self.stage == .vertex) {
             self.position_var = try self.globalVariable(.output, try self.typeId(.vec4));
-            try b.decorate(self.position_var, .built_in, &.{@intFromEnum(op.BuiltIn.position)});
+            try b.decorate(self.position_var, .built_in, &.{@backingInt(op.BuiltIn.position)});
             try self.interface.append(self.a(), self.position_var);
             if (self.names) try b.name(self.position_var, "fluxion_position");
         } else if (!program.depth_only) {
@@ -479,7 +480,7 @@ const Emitter = struct {
             try b.decorate(variable.*, .binding, &.{block.slot});
             if (self.names) {
                 try b.name(struct_id, block.name);
-                const label = try std.fmt.allocPrint(self.a(), "fluxion_{s}", .{block.name});
+                const label = try self.a().print("fluxion_{s}", .{block.name});
                 try b.name(variable.*, label);
             }
         }
@@ -498,7 +499,7 @@ const Emitter = struct {
         const slot = if (which == .vertex_index) &self.vertex_index_var else &self.instance_index_var;
         if (slot.* != 0) return slot.*;
         slot.* = try self.globalVariable(.input, try self.typeId(.int));
-        try self.b.decorate(slot.*, .built_in, &.{@intFromEnum(which)});
+        try self.b.decorate(slot.*, .built_in, &.{@backingInt(which)});
         try self.interface.append(self.a(), slot.*);
         if (self.names) try self.b.name(slot.*, if (which == .vertex_index) "fluxion_vertex_index" else "fluxion_instance_index");
         return slot.*;
@@ -682,7 +683,7 @@ const Emitter = struct {
     /// block.
     fn newVariable(self: *Emitter, ty: ast.Type, name: []const u8) Allocator.Error!u32 {
         const pointer = try self.pointerTo(.function, try self.typeId(ty));
-        const id = try self.b.emitResult(&self.vars, .variable, pointer, &.{@intFromEnum(op.StorageClass.function)});
+        const id = try self.b.emitResult(&self.vars, .variable, pointer, &.{@backingInt(op.StorageClass.function)});
         if (self.names) try self.b.name(id, name);
         return id;
     }
@@ -1376,7 +1377,7 @@ const Emitter = struct {
     fn extended(self: *Emitter, ty: ast.Type, inst: op.Std450, operands: []const u32) Error!Value {
         const words = try self.a().alloc(u32, operands.len + 2);
         words[0] = self.b.glslStd450();
-        words[1] = @intFromEnum(inst);
+        words[1] = @backingInt(inst);
         @memcpy(words[2..], operands);
         return self.emitValue(.ext_inst, ty, words);
     }
@@ -1421,7 +1422,7 @@ const Emitter = struct {
 
 /// `x`, `y`, `z`, `w` and `r`, `g`, `b`, `a` are components 0 to 3.
 fn swizzleIndex(letter: u8) u32 {
-    return @intCast(std.mem.indexOfScalar(u8, "xyzwrgba", letter).? % 4);
+    return @intCast(std.mem.findScalar(u8, "xyzwrgba", letter).? % 4);
 }
 
 test {

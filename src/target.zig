@@ -63,6 +63,7 @@
 //! language is written down - plus its row here.
 
 const std = @import("std");
+const fx_meta = @import("fx_meta.zig");
 const Allocator = std.mem.Allocator;
 
 const ast = @import("ast.zig");
@@ -165,14 +166,14 @@ pub const Id = enum(u8) {
 comptime {
     // The named ids and the shipped rows are the same list, or neither is
     // trustworthy.
-    for (@typeInfo(Id).@"enum".fields) |field| {
+    for (fx_meta.enumFields(@typeInfo(Id).@"enum")) |field| {
         if (field.value >= builtin_targets.len or
             !std.mem.eql(u8, builtin_targets[field.value].name, field.name))
         {
             @compileError("`target.Id." ++ field.name ++ "` is not the row of that name in `builtin_targets`");
         }
     }
-    if (@typeInfo(Id).@"enum".fields.len != builtin_targets.len) {
+    if (fx_meta.enumFields(@typeInfo(Id).@"enum").len != builtin_targets.len) {
         @compileError("a row of `builtin_targets` has no name in `target.Id`");
     }
 }
@@ -197,13 +198,13 @@ pub const Set = struct {
     }
 
     pub fn with(self: Set, id: Id) Set {
-        std.debug.assert(@intFromEnum(id) < capacity);
-        return .{ .bits = self.bits | (@as(u64, 1) << @intCast(@intFromEnum(id))) };
+        std.debug.assert(@backingInt(id) < capacity);
+        return .{ .bits = self.bits | (@as(u64, 1) << @intCast(@backingInt(id))) };
     }
 
     pub fn contains(self: Set, id: Id) bool {
-        if (@intFromEnum(id) >= capacity) return false;
-        return self.bits & (@as(u64, 1) << @intCast(@intFromEnum(id))) != 0;
+        if (@backingInt(id) >= capacity) return false;
+        return self.bits & (@as(u64, 1) << @intCast(@backingInt(id))) != 0;
     }
 };
 
@@ -232,7 +233,7 @@ pub const Options = struct {
 /// The id of the row called `name`, or null.
 pub fn find(table: []const Target, name: []const u8) ?Id {
     for (table, 0..) |row, index| {
-        if (std.mem.eql(u8, row.name, name)) return @enumFromInt(index);
+        if (std.mem.eql(u8, row.name, name)) return @fromBackingInt(@intCast(index));
     }
     return null;
 }
@@ -254,9 +255,9 @@ test "the shipped rows are found by name, and by their ids" {
     try testing.expectEqual(Id.glsl_330, find(&builtin_targets, "glsl_330").?);
     try testing.expectEqual(Id.spirv_vulkan, find(&builtin_targets, "spirv_vulkan").?);
     try testing.expectEqual(@as(?Id, null), find(&builtin_targets, "dxil"));
-    try testing.expectEqual(OutputKind.text, builtin_targets[@intFromEnum(Id.hlsl_50)].kind());
-    try testing.expectEqual(OutputKind.words, builtin_targets[@intFromEnum(Id.spirv_vulkan)].kind());
-    try testing.expectEqual(Family.spirv, builtin_targets[@intFromEnum(Id.spirv_vulkan)].family);
+    try testing.expectEqual(OutputKind.text, builtin_targets[@backingInt(Id.hlsl_50)].kind());
+    try testing.expectEqual(OutputKind.words, builtin_targets[@backingInt(Id.spirv_vulkan)].kind());
+    try testing.expectEqual(Family.spirv, builtin_targets[@backingInt(Id.spirv_vulkan)].family);
 }
 
 test "a set holds ids" {
@@ -264,7 +265,7 @@ test "a set holds ids" {
     try testing.expect(set.contains(.glsl_330));
     try testing.expect(!set.contains(.hlsl_50));
     try testing.expect(set.contains(.spirv_vulkan));
-    try testing.expect(!set.contains(@enumFromInt(200)));
+    try testing.expect(!set.contains(@fromBackingInt(200)));
     try testing.expect(Set.text_targets.contains(.glsl_es_300));
     try testing.expect(!Set.text_targets.contains(.spirv_vulkan));
 }
@@ -277,6 +278,6 @@ test "a table of one's own is the shipped rows and more" {
     };
     try testing.expectEqual(@as(usize, 5), table.len);
     const mine = comptime idOf(&table, "glsl_450");
-    try testing.expectEqual(@as(u8, 4), @intFromEnum(mine));
+    try testing.expectEqual(@as(u8, 4), @backingInt(mine));
     try testing.expectEqual(Id.spirv_vulkan, comptime idOf(&table, "spirv_vulkan"));
 }

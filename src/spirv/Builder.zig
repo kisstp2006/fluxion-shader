@@ -85,7 +85,7 @@ pub fn newId(self: *Builder) u32 {
 pub fn emit(self: *Builder, section: *Words, opcode: op.Op, operands: []const u32) Allocator.Error!void {
     const a = self.allocator();
     try section.ensureUnusedCapacity(a, operands.len + 1);
-    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 1)) << 16 | @intFromEnum(opcode));
+    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 1)) << 16 | @backingInt(opcode));
     section.appendSliceAssumeCapacity(operands);
 }
 
@@ -101,7 +101,7 @@ pub fn emitResult(
     const id = self.newId();
     const a = self.allocator();
     try section.ensureUnusedCapacity(a, operands.len + 3);
-    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 3)) << 16 | @intFromEnum(opcode));
+    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 3)) << 16 | @backingInt(opcode));
     section.appendAssumeCapacity(result_type);
     section.appendAssumeCapacity(id);
     section.appendSliceAssumeCapacity(operands);
@@ -119,7 +119,7 @@ pub fn emitDeclaration(
     const id = self.newId();
     const a = self.allocator();
     try section.ensureUnusedCapacity(a, operands.len + 2);
-    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 2)) << 16 | @intFromEnum(opcode));
+    section.appendAssumeCapacity(@as(u32, @intCast(operands.len + 2)) << 16 | @backingInt(opcode));
     section.appendAssumeCapacity(id);
     section.appendSliceAssumeCapacity(operands);
     return id;
@@ -132,7 +132,7 @@ pub fn emitDeclaration(
 pub fn intern(self: *Builder, opcode: op.Op, operands: []const u32) Allocator.Error!u32 {
     const a = self.allocator();
     const key = try a.alloc(u32, operands.len + 1);
-    key[0] = @intFromEnum(opcode);
+    key[0] = @backingInt(opcode);
     @memcpy(key[1..], operands);
 
     const found = try self.interned.getOrPut(a, key);
@@ -147,7 +147,7 @@ pub fn intern(self: *Builder, opcode: op.Op, operands: []const u32) Allocator.Er
     const has_type = op.info(opcode).has_type;
     const head: usize = if (has_type) 1 else 0;
     try self.globals.ensureUnusedCapacity(a, operands.len + 2);
-    self.globals.appendAssumeCapacity(@as(u32, @intCast(operands.len + 2)) << 16 | @intFromEnum(opcode));
+    self.globals.appendAssumeCapacity(@as(u32, @intCast(operands.len + 2)) << 16 | @backingInt(opcode));
     self.globals.appendSliceAssumeCapacity(operands[0..head]);
     self.globals.appendAssumeCapacity(id);
     self.globals.appendSliceAssumeCapacity(operands[head..]);
@@ -194,7 +194,7 @@ pub fn memberName(self: *Builder, struct_id: u32, member: u32, text: []const u8)
 pub fn decorate(self: *Builder, target: u32, decoration: op.Decoration, args: []const u32) Allocator.Error!void {
     var words: [8]u32 = undefined;
     words[0] = target;
-    words[1] = @intFromEnum(decoration);
+    words[1] = @backingInt(decoration);
     @memcpy(words[2 .. 2 + args.len], args);
     try self.emit(&self.annotations, .decorate, words[0 .. 2 + args.len]);
 }
@@ -209,7 +209,7 @@ pub fn decorateMember(
     var words: [8]u32 = undefined;
     words[0] = struct_id;
     words[1] = member;
-    words[2] = @intFromEnum(decoration);
+    words[2] = @backingInt(decoration);
     @memcpy(words[3 .. 3 + args.len], args);
     try self.emit(&self.annotations, .member_decorate, words[0 .. 3 + args.len]);
 }
@@ -228,7 +228,7 @@ pub fn finish(self: *Builder, out: Allocator) Allocator.Error![]u32 {
     // than kept as sections.
     var head: Words = .empty;
     const a = self.allocator();
-    try self.emit(&head, .capability, &.{@intFromEnum(op.Capability.shader)});
+    try self.emit(&head, .capability, &.{@backingInt(op.Capability.shader)});
     if (self.std450 != 0) {
         var import: Words = .empty;
         try import.append(a, self.std450);
@@ -236,8 +236,8 @@ pub fn finish(self: *Builder, out: Allocator) Allocator.Error![]u32 {
         try self.emit(&head, .ext_inst_import, import.items);
     }
     try self.emit(&head, .memory_model, &.{
-        @intFromEnum(op.AddressingModel.logical),
-        @intFromEnum(op.MemoryModel.glsl450),
+        @backingInt(op.AddressingModel.logical),
+        @backingInt(op.MemoryModel.glsl450),
     });
 
     const sections = [_][]const u32{

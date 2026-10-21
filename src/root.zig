@@ -188,7 +188,7 @@ pub fn compileWith(
     const outputs = try keep.alloc(Module.Output, options.table.len);
     @memset(outputs, .none);
     for (options.table, outputs, 0..) |row, *slot, index| {
-        if (!options.targets.contains(@enumFromInt(index))) continue;
+        if (!options.targets.contains(@fromBackingInt(@intCast(index)))) continue;
         switch (row.emit) {
             .text => |emitter| slot.* = .{ .text = .{
                 .vertex = try emitText(keep, emitter, &program, .vertex),
@@ -210,7 +210,7 @@ pub fn compileWith(
         .glsl = textOf(outputs, .glsl_330),
         .glsl_es = textOf(outputs, .glsl_es_300),
         .hlsl = textOf(outputs, .hlsl_50),
-        .spirv = switch (outputs[@intFromEnum(target.Id.spirv_vulkan)]) {
+        .spirv = switch (outputs[@backingInt(target.Id.spirv_vulkan)]) {
             .words => |words| words,
             else => .{ .vertex = &.{}, .fragment = &.{} },
         },
@@ -260,7 +260,7 @@ pub fn frontWith(work: Allocator, source: []const u8, diagnostics: *Diagnostics,
 
 /// What a text target wrote, or two empty sources when it was not asked for.
 fn textOf(outputs: []const Module.Output, id: target.Id) Module.Sources {
-    switch (outputs[@intFromEnum(id)]) {
+    switch (outputs[@backingInt(id)]) {
         .text => |sources| return sources,
         else => return .{ .vertex = "", .fragment = "" },
     }
