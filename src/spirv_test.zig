@@ -461,6 +461,32 @@ test "discard is OpKill and a loop is a loop merge" {
     try testing.expectEqual(@as(usize, 4), fragment.count(.function));
 }
 
+test "a loop's [[unroll]] and [[dont_unroll]] are its loop merge's loop control" {
+    var module = try compileSpirv(
+        \\vertex { position = vec4(0.0, 0.0, 0.0, 1.0); }
+        \\fragment {
+        \\    float total = 0.0;
+        \\    [[dont_unroll]] for (int i = 0; i < 8; i += 1) { total = total + 1.0; }
+        \\    [[unroll]] while (total < 12.0) { total = total + 1.0; }
+        \\    for (int k = 0; k < 2; k += 1) { total = total + 1.0; }
+        \\    target = vec4(total);
+        \\}
+    , spirv_only);
+    defer module.deinit();
+    const fragment: Reader = .{ .words = module.output(.spirv_vulkan).words.fragment };
+    // In the order they are written: DontUnroll, Unroll, None.
+    var controls: [3]u32 = undefined;
+    var found: usize = 0;
+    var it = fragment.instructions();
+    while (try it.next()) |instruction| {
+        if (instruction.op != .loop_merge) continue;
+        controls[found] = instruction.words[3];
+        found += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), found);
+    try testing.expectEqualSlices(u32, &.{ 0x2, 0x1, 0x0 }, &controls);
+}
+
 test "sample is an implicit level in a fragment and level zero in a vertex" {
     var module = try compileSpirv(corpus.vertex_texture, spirv_only);
     defer module.deinit();

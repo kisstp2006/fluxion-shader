@@ -475,12 +475,21 @@ pub const Stmt = struct {
         cond: ?*Expr,
         step: ?Assign,
         body: []Stmt,
+        unroll: Unroll = .auto,
     };
 
     pub const WhileLoop = struct {
         cond: *Expr,
         body: []Stmt,
+        unroll: Unroll = .auto,
     };
+
+    /// What a loop asks of the compiler that turns it into machine code:
+    /// nothing, to be unrolled, or to stay a loop - `[[unroll]]` or
+    /// `[[dont_unroll]]` before it, as GL_EXT_control_flow_attributes
+    /// writes them. A loop with a large body run a few times may take a
+    /// compiler that unrolls it far longer to compile than it saves.
+    pub const Unroll = enum { auto, unroll, dont_unroll };
 };
 
 // -------------------------------------------------------------------------

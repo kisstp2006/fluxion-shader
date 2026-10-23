@@ -220,6 +220,16 @@ fn body(self: *Emitter, statements: []const ast.Stmt) Emitter.Error!void {
     for (statements) |stmt| try statement(self, stmt);
 }
 
+/// What a loop's `[[unroll]]` or `[[dont_unroll]]` is in HLSL, before its
+/// keyword: `[unroll]`, or `[loop]` for one that stays a loop.
+fn unrollAttribute(unroll: ast.Stmt.Unroll) []const u8 {
+    return switch (unroll) {
+        .auto => "",
+        .unroll => "[unroll] ",
+        .dont_unroll => "[loop] ",
+    };
+}
+
 fn statement(self: *Emitter, stmt: ast.Stmt) Emitter.Error!void {
     switch (stmt.kind) {
         .declare => |declared| {
@@ -261,6 +271,7 @@ fn statement(self: *Emitter, stmt: ast.Stmt) Emitter.Error!void {
         },
         .loop => |it| {
             try self.indent();
+            try self.w.writeAll(unrollAttribute(it.unroll));
             try self.w.writeAll("for (");
             if (it.init) |declared| {
                 try self.w.print("{s} {s}", .{ declared.ty.hlsl(), declared.name });
@@ -282,6 +293,7 @@ fn statement(self: *Emitter, stmt: ast.Stmt) Emitter.Error!void {
         },
         .while_loop => |it| {
             try self.indent();
+            try self.w.writeAll(unrollAttribute(it.unroll));
             try self.w.writeAll("while (");
             try expression(self, it.cond);
             try self.w.writeAll(") {\n");

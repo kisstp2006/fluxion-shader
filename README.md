@@ -169,6 +169,23 @@ sets may not be mixed.
 becomes one — `vec4(1, 0, 0, 1)` comes out as `vec4(1.0, 0.0, 0.0, 1.0)` —
 and everything else needs `float(x)`.
 
+### Loops
+
+`for` and `while`, as in GLSL. A loop may say how it wants to be compiled,
+before its keyword, as GL_EXT_control_flow_attributes writes it:
+
+```glsl
+[[dont_unroll]] for (int i = 0; i < 8; i += 1) { light = light + lamp(i); }
+```
+
+`[[dont_unroll]]` keeps it a loop: `[loop]` in HLSL, `DontUnroll` in the
+SPIR-V loop merge. `[[unroll]]` asks for the opposite: `[unroll]`, and
+`Unroll`. GLSL 3.30 and GLSL ES 3.00 have no way to say either, and their loops
+are written as they are. A loop that says nothing is left to the compiler.
+`[[dont_unroll]]` is worth saying of a loop with a large body - a light, with
+its shadow - run a few times: `d3dcompiler` unrolls such a loop, and every call
+in it, until compiling the shader takes seconds.
+
 ### What each stage has
 
 | | vertex | fragment |
@@ -377,7 +394,9 @@ the module's offsets for every block of every shader it compiles.
 ### What it lowers to
 
 Locals are `Function` variables at the top of the entry block. `if` is
-`OpSelectionMerge`, a loop is `OpLoopMerge`, a ternary is `OpSelect` (with its
+`OpSelectionMerge`, a loop is `OpLoopMerge` (its loop control `Unroll` or
+`DontUnroll` where it says `[[unroll]]` or `[[dont_unroll]]`, and `None`
+otherwise), a ternary is `OpSelect` (with its
 condition spread over a vector, and a matrix taken a column at a time, because
 SPIR-V 1.0 wants that), and a return or a discard ends its block with whatever
 follows it dropped. Arithmetic on a matrix that SPIR-V has no instruction for

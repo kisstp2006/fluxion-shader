@@ -307,6 +307,7 @@ fn statement(self: *Parser) Error!ast.Stmt {
         .kw_if => self.conditional(),
         .kw_for => self.loop(),
         .kw_while => self.whileLoop(),
+        .l_bracket => self.attributedLoop(),
         .kw_return => blk: {
             _ = self.advance();
             const value: ?*ast.Expr = if (self.check(.semicolon)) null else try self.expression();
@@ -420,6 +421,36 @@ fn loop(self: *Parser) Error!ast.Stmt {
         .kind = .{ .loop = .{ .init = init_part, .cond = cond, .step = step, .body = try self.block() } },
         .offset = keyword.offset,
     };
+}
+
+/// `[[unroll]]` or `[[dont_unroll]]`, and the `for` or `while` it is said
+/// of: the one place a statement starts with `[`.
+fn attributedLoop(self: *Parser) Error!ast.Stmt {
+    const open = self.advance();
+    if (!self.check(.l_bracket)) {
+        return self.fail(open.offset, "a statement starts with `[` only as a loop's attribute, as in `[[dont_unroll]] for (...)`", .{});
+    }
+    _ = self.advance();
+    const name = try self.expect(.identifier);
+    const unroll: ast.Stmt.Unroll = if (std.mem.eql(u8, name.bytes, "unroll"))
+        .unroll
+    else if (std.mem.eql(u8, name.bytes, "dont_unroll"))
+        .dont_unroll
+    else
+        return self.fail(name.offset, "`{s}` is not a loop's attribute: `unroll` and `dont_unroll` are", .{name.bytes});
+    _ = try self.expect(.r_bracket);
+    _ = try self.expect(.r_bracket);
+    var said = switch (self.peek().kind) {
+        .kw_for => try self.loop(),
+        .kw_while => try self.whileLoop(),
+        else => return self.fail(self.peek().offset, "`[[{s}]]` is said of a `for` or a `while`", .{name.bytes}),
+    };
+    switch (said.kind) {
+        .loop => |*it| it.unroll = unroll,
+        .while_loop => |*it| it.unroll = unroll,
+        else => unreachable,
+    }
+    return said;
 }
 
 fn whileLoop(self: *Parser) Error!ast.Stmt {
@@ -768,6 +799,26 @@ test "control flow reads as it is written" {
     try testing.expectEqual(@as(usize, 1), branch.otherwise.?.len);
     const nested = branch.otherwise.?[0].kind.conditional;
     try testing.expectEqual(ast.Stmt.Kind.while_loop, std.meta.activeTag(nested.otherwise.?[0].kind));
+    try testing.expectEqual(ast.Stmt.Unroll.auto, for_loop.unroll);
+}
+
+test "a loop says whether it is to be unrolled before its keyword" {
+    var buffer: [1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    var parsed = try parseSource(
+        \\fragment {
+        \\    float total = 0.0;
+        \\    [[dont_unroll]] for (int i = 0; i < 8; i += 1) { total += 1.0; }
+        \\    [[unroll]] while (total < 9.0) { total += 1.0; }
+        \\    for (int j = 0; j < 2; j += 1) { total += 1.0; }
+        \\}
+    , &writer);
+    defer parsed.deinit();
+
+    const body = parsed.program.fragment.?.body;
+    try testing.expectEqual(ast.Stmt.Unroll.dont_unroll, body[1].kind.loop.unroll);
+    try testing.expectEqual(ast.Stmt.Unroll.unroll, body[2].kind.while_loop.unroll);
+    try testing.expectEqual(ast.Stmt.Unroll.auto, body[3].kind.loop.unroll);
 }
 
 test "a swizzle chain is a chain of fields" {
@@ -797,4 +848,8 @@ test "what the parser refuses, and what it says" {
     try expectRefused("vertex { for (i = 0; i < 4; i += 1) { } }", "declaring its counter");
     try expectRefused("vertex { for (int i = 0; i < 4; i) { } }", "not a statement");
     try expectRefused("vertex { for (int i = 0; i < 4; nothing()) { } }", "assigns to its counter");
+    try expectRefused("vertex { [x] = 1.0; }", "only as a loop's attribute");
+    try expectRefused("vertex { [[fast]] for (int i = 0; i < 4; i += 1) { } }", "`fast` is not a loop's attribute");
+    try expectRefused("vertex { [[unroll]] position = vec4(1.0); }", "said of a `for` or a `while`");
+    try expectRefused("vertex { [[unroll] for (int i = 0; i < 4; i += 1) { } }", "expected `]`");
 }

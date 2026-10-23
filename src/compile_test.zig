@@ -477,6 +477,45 @@ test "a shadow map is compared with, at level zero, in a loop; a picture is read
     try testing.expect(module.textures[1].shadow);
 }
 
+test "a loop that is to stay a loop is [loop] in HLSL, one to be unrolled [unroll], and GLSL has neither" {
+    var module = try build(
+        \\varying vec2 uv;
+        \\vertex {
+        \\    uv = vec2(0.0);
+        \\    position = vec4(0.0, 0.0, 0.0, 1.0);
+        \\}
+        \\fragment {
+        \\    float total = 0.0;
+        \\    [[dont_unroll]] for (int i = 0; i < 8; i += 1) {
+        \\        total = total + uv.x * float(i);
+        \\    }
+        \\    [[unroll]] for (int j = 0; j < 2; j += 1) {
+        \\        total = total + uv.y;
+        \\    }
+        \\    [[dont_unroll]] while (total > 1.0) {
+        \\        total = total * 0.5;
+        \\    }
+        \\    for (int k = 0; k < 2; k += 1) {
+        \\        total = total + 1.0;
+        \\    }
+        \\    target = vec4(total);
+        \\}
+    );
+    defer module.deinit();
+
+    try expectContains(module.hlsl.fragment, "[loop] for (int i = 0; ");
+    try expectContains(module.hlsl.fragment, "[unroll] for (int j = 0; ");
+    try expectContains(module.hlsl.fragment, "[loop] while (");
+    // A loop that says nothing is left to the compiler, as before.
+    try expectContains(module.hlsl.fragment, "    for (int k = 0; ");
+    try expectMissing(module.hlsl.fragment, "] for (int k");
+    // GLSL 3.30 and GLSL ES 3.00 have no attribute for it: the loops are as
+    // they were.
+    try expectMissing(module.glsl.fragment, "[");
+    try expectMissing(module.glsl_es.fragment, "unroll");
+    try expectContains(module.glsl.fragment, "for (int i = 0; ");
+}
+
 test "a shadow map and a picture are read each its own way" {
     try expectRefused(
         \\texture2d_shadow shadows : 0;

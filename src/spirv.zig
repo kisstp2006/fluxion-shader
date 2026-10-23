@@ -810,17 +810,18 @@ const Emitter = struct {
         self.depth += 1;
         defer self.popScope();
         if (l.init) |d| try self.declare(d);
-        try self.loop(l.cond, l.step, l.body);
+        try self.loop(l.cond, l.step, l.body, l.unroll);
     }
 
     fn whileLoop(self: *Emitter, l: ast.Stmt.WhileLoop) Error!void {
-        try self.loop(l.cond, null, l.body);
+        try self.loop(l.cond, null, l.body, l.unroll);
     }
 
     /// One loop, the shape SPIR-V wants: a header that says where the loop
-    /// merges and where it continues, a block that tests the condition, the
+    /// merges and where it continues - and, in its loop control, whether it
+    /// asks to be unrolled or not - a block that tests the condition, the
     /// body, and a continue block that runs the step and goes back.
-    fn loop(self: *Emitter, cond: ?*ast.Expr, step: ?ast.Stmt.Assign, body: []const ast.Stmt) Error!void {
+    fn loop(self: *Emitter, cond: ?*ast.Expr, step: ?ast.Stmt.Assign, body: []const ast.Stmt, unroll: ast.Stmt.Unroll) Error!void {
         const b = self.b;
         const header = b.newId();
         const test_label = b.newId();
@@ -830,7 +831,13 @@ const Emitter = struct {
 
         try self.branchTo(header);
         try self.beginBlock(header);
-        try b.emit(&self.code, .loop_merge, &.{ merge_label, continue_label, 0 });
+        // Loop control: None, Unroll (0x1) or DontUnroll (0x2).
+        const control: u32 = switch (unroll) {
+            .auto => 0,
+            .unroll => 0x1,
+            .dont_unroll => 0x2,
+        };
+        try b.emit(&self.code, .loop_merge, &.{ merge_label, continue_label, control });
         try self.branchTo(test_label);
 
         try self.beginBlock(test_label);
