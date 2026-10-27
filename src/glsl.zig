@@ -88,11 +88,12 @@ pub const Dialect = enum {
     }
 };
 
-/// What a shadow sampler is declared with. ES gives `sampler2DShadow` no
-/// precision of its own, so one is written where it is declared - and in
-/// both GLSLs, where 3.30 reads it and does nothing, so they stay one text.
+/// What a shadow or volume sampler is declared with. ES gives
+/// `sampler2DShadow` and `sampler3D` no precision of their own, so one is
+/// written where they are declared - and in both GLSLs, where 3.30 reads it
+/// and does nothing, so they stay one text.
 fn precisionOf(ty: ast.Type) []const u8 {
-    return if (ty == .texture2d_shadow) "highp " else "";
+    return if (ty == .texture2d_shadow or ty == .texture3d) "highp " else "";
 }
 
 /// Write one stage as GLSL 3.30 core.

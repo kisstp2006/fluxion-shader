@@ -1016,11 +1016,12 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture2d, and a texture2d_shadow is read with `sample_compare`", .{builtin});
                 return .void;
             }
-            if (types[0] != .texture2d) {
+            if (types[0] != .texture2d and types[0] != .texture3d) {
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture, and this is {s}", .{ builtin, types[0].glsl() });
                 return .void;
             }
-            if (!self.coerce(args[1], .vec2, types[1], "the coordinate")) return .void;
+            // A place on a picture, or in a volume.
+            if (!self.coerce(args[1], types[0].coordinate(), types[1], "the coordinate")) return .void;
             if (found.typing == .sample_level and !self.coerce(args[2], .float, types[2], "the level")) return .void;
             return .vec4;
         },

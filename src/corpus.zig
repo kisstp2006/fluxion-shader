@@ -41,6 +41,7 @@ pub const all = [_]Shader{
     .{ .name = "matrix attribute", .source = matrix_attribute },
     .{ .name = "loops without a condition", .source = loops_without_a_condition, .hlsl_valid = false },
     .{ .name = "shadow map", .source = shadow_map },
+    .{ .name = "volume", .source = volume },
 };
 
 /// How many of `all` the golden hashes cover.
@@ -648,6 +649,29 @@ pub const shadow_map =
     \\        }
     \\    }
     \\    target = vec4(vec3(lit / 9.0 + lift), 1.0);
+    \\}
+;
+
+/// A volume read where the fragment is, filtered, and at a level from the
+/// vertex stage: the coordinate is a place inside it, three numbers.
+pub const volume =
+    \\attribute vec3 spot : 0;
+    \\varying vec3 inside;
+    \\varying float thick;
+    \\
+    \\texture3d fog : 0;
+    \\texture2d picture : 1;
+    \\
+    \\vertex {
+    \\    thick = sample_level(fog, spot, 0.0).a;
+    \\    inside = spot * 0.5 + vec3(0.5);
+    \\    position = vec4(spot, 1.0);
+    \\}
+    \\
+    \\fragment {
+    \\    vec4 air = sample(fog, inside);
+    \\    vec4 far = sample_level(fog, vec3(inside.xy, 1.0), 2.0);
+    \\    target = vec4(air.rgb + far.rgb * thick, 1.0) * sample(picture, inside.xy);
     \\}
 ;
 

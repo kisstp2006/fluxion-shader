@@ -335,14 +335,14 @@ const Emitter = struct {
             .mat2, .mat3, .mat4 => try self.b.intern(.type_matrix, &.{
                 try self.typeId(ast.Type.vector(ty.dimension()).?), ty.dimension(),
             }),
-            .texture2d, .texture2d_shadow => blk: {
-                // A 2D float image that is sampled, unknown format, and the
-                // combination of it with a sampler: what `sample` takes. A
-                // shadow texture is a depth image, which is what a comparing
-                // read wants.
+            .texture2d, .texture2d_shadow, .texture3d => blk: {
+                // A 2D float image - or a volume - that is sampled, unknown
+                // format, and the combination of it with a sampler: what
+                // `sample` takes. A shadow texture is a depth image, which is
+                // what a comparing read wants.
                 const image = try self.b.intern(.type_image, &.{
                     try self.typeId(.float),
-                    @backingInt(op.Dim.@"2d"),
+                    @backingInt(if (ty == .texture3d) op.Dim.@"3d" else op.Dim.@"2d"),
                     @intFromBool(ty == .texture2d_shadow), // a depth image
                     0, // not arrayed
                     0, // not multisampled
@@ -517,11 +517,11 @@ const Emitter = struct {
         }
         const f = self.program.functions[index];
         for (f.params) |param| {
-            if (param.ty == .texture2d or param.ty == .void) {
+            if (param.ty.isTexture() or param.ty == .void) {
                 return self.unsupported("a function parameter that is a texture or void");
             }
         }
-        if (f.returns == .texture2d) return self.unsupported("a function that returns a texture");
+        if (f.returns.isTexture()) return self.unsupported("a function that returns a texture");
 
         self.function_state[index] = 1;
         self.function_ids[index] = self.b.newId();

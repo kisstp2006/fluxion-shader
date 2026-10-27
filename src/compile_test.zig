@@ -477,6 +477,38 @@ test "a shadow map is compared with, at level zero, in a loop; a picture is read
     try testing.expect(module.textures[1].shadow);
 }
 
+test "a volume is read at a place inside it, filtered or at a level, and is said to be one" {
+    var module = try build(@import("corpus.zig").volume);
+    defer module.deinit();
+
+    try expectContains(module.glsl.fragment, "uniform highp sampler3D fog;");
+    try expectContains(module.glsl_es.fragment, "uniform highp sampler3D fog;");
+    try expectContains(module.glsl.fragment, "texture(fog, inside)");
+    try expectContains(module.glsl.vertex, "textureLod(fog, spot, 0.0)");
+    try expectContains(module.hlsl.fragment, "Texture3D fog : register(t0);");
+    try expectContains(module.hlsl.fragment, "SamplerState fog_sampler : register(s0);");
+    try expectContains(module.hlsl.fragment, "Texture2D picture : register(t1);");
+    try expectContains(module.hlsl.fragment, "fog.Sample(fog_sampler, fluxion_in.inside)");
+    try testing.expect(module.spirv.fragment.len > 0 and module.spirv.vertex.len > 0);
+
+    try testing.expectEqual(@as(usize, 2), module.textures.len);
+    try testing.expect(module.textures[0].volume and !module.textures[0].shadow);
+    try testing.expect(!module.textures[1].volume);
+}
+
+test "a volume is read at three numbers, and a picture at two" {
+    try expectRefused(
+        \\texture3d fog : 0;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = sample(fog, vec2(0.5)); }
+    , "the coordinate");
+    try expectRefused(
+        \\texture2d picture : 0;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = sample(picture, vec3(0.5)); }
+    , "the coordinate");
+}
+
 test "a loop that is to stay a loop is [loop] in HLSL, one to be unrolled [unroll], and GLSL has neither" {
     var module = try build(
         \\varying vec2 uv;

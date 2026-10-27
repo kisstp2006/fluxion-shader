@@ -155,6 +155,7 @@ the crossing taken out, and the stage boundaries made explicit.
 | `uniform Look : 1 { float strength = 0.5; }` | A field with a first value, written in numbers: a number, a negated one, or a vector made of them (`vec4(1.0)`). Not emitted - a block has nowhere to keep it - but handed back as `Field.default`, for the program filling the buffer to start from. |
 | `texture2d atlas : 0;` | A texture at slot 0, and the sampler that goes with it. |
 | `texture2d_shadow shadows : 1;` | A depth texture at slot 1, read by comparing with it, and a sampler that compares. `Module.Texture.shadow` says so, for the program binding it. |
+| `texture3d fog : 2;` | A volume at slot 2 - slices of a picture - read at a place inside it, a `vec3`, with `sample` or `sample_level`. `Module.Texture.volume` says so. |
 | `const float pi = 3.14159;` | A compile-time constant. |
 | `vec2 scale(vec2 v, float s) { … }` | A function. |
 | `vertex { … }` / `fragment { … }` | The two stages. One of each, and both are required. |
@@ -162,7 +163,7 @@ the crossing taken out, and the stage boundaries made explicit.
 ### Types
 
 `float`, `int`, `bool`, `vec2`, `vec3`, `vec4`, `mat2`, `mat3`, `mat4`,
-`texture2d`, `texture2d_shadow`. Swizzles are `xyzw` or `rgba`, up to four components, and the two
+`texture2d`, `texture2d_shadow`, `texture3d`. Swizzles are `xyzw` or `rgba`, up to four components, and the two
 sets may not be mixed.
 
 `int` is there for loop counters. A whole number written where a float belongs
@@ -378,6 +379,7 @@ is the projection's job, or a negative-height viewport's.
 | `uniform Frame : n { … }` | 0 | `n` | `Uniform`, the struct decorated `Block` |
 | `texture2d atlas : n;` | 1 | `n` | `UniformConstant`, a combined image sampler (`OpTypeSampledImage` over a 2D float image) |
 | `texture2d_shadow shadows : n;` | 1 | `n` | the same over a 2D depth image |
+| `texture3d fog : n;` | 1 | `n` | the same over a 3D float image |
 
 That matches the RHI, which has two slot spaces (`setUniformBuffer(slot)` and
 `setTexture(slot)`), needs no magic base numbers, and keeps the binding of a
@@ -423,7 +425,7 @@ this step**; the ones that are next are marked.
 | --- | --- |
 | Structs, and arrays outside a block (next) | A struct is rounded to sixteen in `std140` and not in a constant buffer; an array in a function is another kind of local in four targets. An array in a uniform block is here: see [the block layout](#the-block-layout). |
 | Integer vectors (next) | Nothing needs them yet, and every one is another set of conversion rules to get right in four targets. |
-| Cube, array and 3D samplers (next) | `texture2d` and `texture2d_shadow` are the image types; each other is another `OpTypeImage` and another method in HLSL. |
+| Cube and array samplers (next) | `texture2d`, `texture2d_shadow` and `texture3d` are the image types; each other is another `OpTypeImage` and another method in HLSL. |
 | A compute stage (next) | The RHI has no compute pass yet either. When it does. |
 | `frag_coord` (next) | Its origin is the bottom left in OpenGL and the top left everywhere else, and correcting it needs the viewport height, which a shader cannot invent. |
 | Matrix literals | `mat4(a, b, c, d)` builds from columns in GLSL and from rows in HLSL, and `mat4(x)` is a diagonal in one and a splat in the other. Matrices arrive in a uniform block, where they agree. |

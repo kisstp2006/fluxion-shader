@@ -119,6 +119,8 @@ pub const Texture = struct {
     /// A `texture2d_shadow`: read by comparing, so what is bound there is a
     /// depth texture with a sampler that compares.
     shadow: bool = false,
+    /// A `texture3d`: what is bound there is a volume.
+    volume: bool = false,
 };
 
 arena: std.heap.ArenaAllocator,

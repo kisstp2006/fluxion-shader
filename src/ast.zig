@@ -39,6 +39,9 @@ pub const Type = enum {
     texture2d,
     /// A depth picture read by comparing with it: a shadow map.
     texture2d_shadow,
+    /// A volume: slices of a picture, read at a place inside it with
+    /// `sample` and `sample_level` - fog in the air, a colour grade, noise.
+    texture3d,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -58,6 +61,7 @@ pub const Type = enum {
             .mat4 => "mat4",
             .texture2d => "sampler2D",
             .texture2d_shadow => "sampler2DShadow",
+            .texture3d => "sampler3D",
         };
     }
 
@@ -74,6 +78,7 @@ pub const Type = enum {
             .mat3 => "float3x3",
             .mat4 => "float4x4",
             .texture2d, .texture2d_shadow => "Texture2D",
+            .texture3d => "Texture3D",
         };
     }
 
@@ -84,9 +89,14 @@ pub const Type = enum {
         };
     }
 
-    /// Either kind of texture: a name for one, never a value.
+    /// Any kind of texture: a name for one, never a value.
     pub fn isTexture(self: Type) bool {
-        return self == .texture2d or self == .texture2d_shadow;
+        return self == .texture2d or self == .texture2d_shadow or self == .texture3d;
+    }
+
+    /// What a texture is read at: a place on a picture, or in a volume.
+    pub fn coordinate(self: Type) Type {
+        return if (self == .texture3d) .vec3 else .vec2;
     }
 
     pub fn isVector(self: Type) bool {
