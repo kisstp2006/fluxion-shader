@@ -42,6 +42,7 @@ pub const all = [_]Shader{
     .{ .name = "loops without a condition", .source = loops_without_a_condition, .hlsl_valid = false },
     .{ .name = "shadow map", .source = shadow_map },
     .{ .name = "volume", .source = volume },
+    .{ .name = "biased", .source = biased },
 };
 
 /// How many of `all` the golden hashes cover.
@@ -672,6 +673,24 @@ pub const volume =
     \\    vec4 air = sample(fog, inside);
     \\    vec4 far = sample_level(fog, vec3(inside.xy, 1.0), 2.0);
     \\    target = vec4(air.rgb + far.rgb * thick, 1.0) * sample(picture, inside.xy);
+    \\}
+;
+
+/// A picture read a level finer than the derivatives choose, as one drawn
+/// smaller and gathered up to a larger one is: the bias from a block.
+pub const biased =
+    \\attribute vec2 corner : 0;
+    \\varying vec2 uv;
+    \\uniform Frame : 0 { vec4 knobs; }
+    \\texture2d picture : 0;
+    \\
+    \\vertex {
+    \\    uv = corner;
+    \\    position = vec4(corner * 2.0 - vec2(1.0), 0.0, 1.0);
+    \\}
+    \\
+    \\fragment {
+    \\    target = sample_bias(picture, uv * 4.0, knobs.x) + sample_bias(picture, uv, -1.0) * 0.5;
     \\}
 ;
 

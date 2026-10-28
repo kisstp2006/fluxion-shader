@@ -26,6 +26,7 @@
 //! | `vertex_index`, `instance_index` | `gl_VertexID`, `gl_InstanceID` |
 //! | `sample(t, uv)` | `texture(t, uv)` |
 //! | `sample_level(t, uv, lod)` | `textureLod(t, uv, lod)` |
+//! | `sample_bias(t, uv, bias)` | `texture(t, uv, bias)` |
 //! | `sample_compare(t, uv, depth)` | `textureLod(t, vec3(uv, depth), 0.0)` |
 //! | `saturate(x)` | `clamp(x, 0.0, 1.0)` |
 //! | `ddx`, `ddy` | `dFdx`, `dFdy` |

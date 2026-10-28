@@ -108,6 +108,9 @@ pub const Spirv = struct {
         sample,
         /// `OpImageSampleExplicitLod` with the level given.
         sample_level,
+        /// `OpImageSampleImplicitLod` with the bias given: the fragment
+        /// stage's only.
+        sample_bias,
         /// `OpImageSampleDrefExplicitLod` at level zero.
         sample_compare,
         /// `OpDot` on vectors, and a product on two scalars, which `OpDot`
@@ -180,6 +183,17 @@ pub const table = [_]Row{
         .glsl = .{ .call = "textureLod" },
         .hlsl = .{ .template = "{0}.SampleLevel({0}_sampler, {1}, {2})" },
         .spirv = .{ .lower = .{ .recipe = .sample_level } },
+    }),
+    // The level the derivatives choose, moved by a bias - finer where it is
+    // below nought: what a picture drawn smaller and gathered up to a
+    // larger one reads, for the larger one's detail. The fragment stage's
+    // only, where the derivatives are.
+    r(.sample_bias, .{
+        .args = .{ 3, 3 },
+        .typing = .sample_level,
+        .glsl = .{ .call = "texture" },
+        .hlsl = .{ .template = "{0}.SampleBias({0}_sampler, {1}, {2})" },
+        .spirv = .{ .lower = .{ .recipe = .sample_bias } },
     }),
     r(.sample_compare, .{
         .args = .{ 3, 3 },

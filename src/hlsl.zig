@@ -18,6 +18,7 @@
 //! | `vertex_index` | `SV_VertexID` |
 //! | `sample(t, uv)` | `t.Sample(t_sampler, uv)` |
 //! | `sample_level(t, uv, lod)` | `t.SampleLevel(t_sampler, uv, lod)` |
+//! | `sample_bias(t, uv, bias)` | `t.SampleBias(t_sampler, uv, bias)` |
 //! | `texture2d_shadow s` | a `Texture2D` and a `SamplerComparisonState` |
 //! | `texture3d v` | a `Texture3D` and a `SamplerState` |
 //! | `sample_compare(s, uv, depth)` | `s.SampleCmpLevelZero(s_sampler, uv, depth)` |

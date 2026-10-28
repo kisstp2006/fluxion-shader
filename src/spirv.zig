@@ -85,7 +85,7 @@
 //! `sample` is `OpImageSampleImplicitLod` in the fragment stage and an
 //! explicit level of zero in the vertex stage, where a derivative does not
 //! exist and GLSL's `texture` does the same; `sample_level` is the explicit
-//! level it is given, and `sample_compare` an `OpImageSampleDrefExplicitLod`
+//! level it is given, `sample_bias` the implicit one moved by its bias, and `sample_compare` an `OpImageSampleDrefExplicitLod`
 //! at level zero on a depth image. The one implicit conversion the
 //! language has - a whole number meeting a float - is an `OpConvertSToF`, or
 //! a constant, exactly where `sema` allows it.
@@ -1326,6 +1326,7 @@ const Emitter = struct {
             .recipe => |recipe| switch (recipe) {
                 .sample => return self.sample(args),
                 .sample_level => return self.sampleLevel(args),
+                .sample_bias => return self.sampleBias(args),
                 .sample_compare => return self.sampleCompare(args),
                 .mod, .dot => {},
             },
@@ -1364,7 +1365,7 @@ const Emitter = struct {
                 return self.emitValue(opcode, e.ty, operands.items);
             },
             .recipe => |recipe| switch (recipe) {
-                .sample, .sample_level, .sample_compare => unreachable,
+                .sample, .sample_level, .sample_bias, .sample_compare => unreachable,
                 // GLSL's `mod`, which is `x - y * floor(x / y)`.
                 .mod => {
                     const quotient = try self.emitValue(.f_div, e.ty, &.{ values[0].id, values[1].id });
@@ -1411,6 +1412,18 @@ const Emitter = struct {
         const level = try self.asFloat(try self.evaluate(args[2]));
         return self.emitValue(.image_sample_explicit_lod, .vec4, &.{
             image.id, coordinate.id, op.image_operand_lod, level.id,
+        });
+    }
+
+    /// `sample_bias(t, uv, bias)`: the implicit level moved by `bias` - the
+    /// fragment stage's only, where there is an implicit level.
+    fn sampleBias(self: *Emitter, args: []const *ast.Expr) Error!Value {
+        if (self.stage != .fragment) return self.unsupported("`sample_bias` outside the fragment stage");
+        const image = try self.evaluate(args[0]);
+        const coordinate = try self.evaluate(args[1]);
+        const bias = try self.asFloat(try self.evaluate(args[2]));
+        return self.emitValue(.image_sample_implicit_lod, .vec4, &.{
+            image.id, coordinate.id, op.image_operand_bias, bias.id,
         });
     }
 

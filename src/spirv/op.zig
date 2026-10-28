@@ -222,6 +222,7 @@ pub const Dim = enum(u32) { @"2d" = 1, @"3d" = 2 };
 pub const ImageFormat = enum(u32) { unknown = 0 };
 
 /// `ImageOperands`, the mask that follows the coordinate of a sample.
+pub const image_operand_bias: u32 = 0x1;
 pub const image_operand_lod: u32 = 0x2;
 
 // -------------------------------------------------------------------------

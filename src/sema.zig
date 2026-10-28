@@ -1022,7 +1022,7 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
             }
             // A place on a picture, or in a volume.
             if (!self.coerce(args[1], types[0].coordinate(), types[1], "the coordinate")) return .void;
-            if (found.typing == .sample_level and !self.coerce(args[2], .float, types[2], "the level")) return .void;
+            if (found.typing == .sample_level and !self.coerce(args[2], .float, types[2], if (builtin == .sample_bias) "the bias" else "the level")) return .void;
             return .vec4;
         },
         .sample_compare => {

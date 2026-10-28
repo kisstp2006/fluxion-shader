@@ -438,6 +438,24 @@ test "the functions that are spelled differently are spelled differently" {
     try expectContains(hl, "float g = (ddx(f) + ddy(f));");
 }
 
+test "a picture is read with the level the derivatives choose moved by a bias, in the fragment stage alone" {
+    var module = try build(
+        \\attribute vec2 corner : 0;
+        \\varying vec2 uv;
+        \\uniform Frame : 0 { vec4 knobs; }
+        \\texture2d picture : 0;
+        \\vertex {
+        \\    uv = corner;
+        \\    position = vec4(corner, 0.0, 1.0);
+        \\}
+        \\fragment { target = sample_bias(picture, uv, knobs.x); }
+    );
+    defer module.deinit();
+    try expectContains(module.glsl.fragment, "texture(picture, uv, knobs.x)");
+    try expectContains(module.glsl_es.fragment, "texture(picture, uv, knobs.x)");
+    try expectContains(module.hlsl.fragment, "picture.SampleBias(picture_sampler, fluxion_in.uv, knobs.x)");
+}
+
 test "a shadow map is compared with, at level zero, in a loop; a picture is read at a level" {
     var module = try build(
         \\attribute vec3 spot : 0;

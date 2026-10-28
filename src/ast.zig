@@ -247,6 +247,7 @@ pub const Builtin = enum {
     // Reading a texture.
     sample,
     sample_level,
+    sample_bias,
     sample_compare,
     // One argument, componentwise.
     abs,
