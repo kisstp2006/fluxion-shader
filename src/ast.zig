@@ -42,6 +42,9 @@ pub const Type = enum {
     /// A volume: slices of a picture, read at a place inside it with
     /// `sample` and `sample_level` - fog in the air, a colour grade, noise.
     texture3d,
+    /// Layers of a picture, all of one size, read at a place on a picture and
+    /// which layer: `vec3(uv, layer)`, between layers never.
+    texture2d_array,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -62,6 +65,7 @@ pub const Type = enum {
             .texture2d => "sampler2D",
             .texture2d_shadow => "sampler2DShadow",
             .texture3d => "sampler3D",
+            .texture2d_array => "sampler2DArray",
         };
     }
 
@@ -79,6 +83,7 @@ pub const Type = enum {
             .mat4 => "float4x4",
             .texture2d, .texture2d_shadow => "Texture2D",
             .texture3d => "Texture3D",
+            .texture2d_array => "Texture2DArray",
         };
     }
 
@@ -91,12 +96,13 @@ pub const Type = enum {
 
     /// Any kind of texture: a name for one, never a value.
     pub fn isTexture(self: Type) bool {
-        return self == .texture2d or self == .texture2d_shadow or self == .texture3d;
+        return self == .texture2d or self == .texture2d_shadow or self == .texture3d or self == .texture2d_array;
     }
 
-    /// What a texture is read at: a place on a picture, or in a volume.
+    /// What a texture is read at: a place on a picture, in a volume, or on one of
+    /// a picture's layers.
     pub fn coordinate(self: Type) Type {
-        return if (self == .texture3d) .vec3 else .vec2;
+        return if (self == .texture3d or self == .texture2d_array) .vec3 else .vec2;
     }
 
     pub fn isVector(self: Type) bool {
@@ -219,6 +225,8 @@ pub const Binding = union(enum) {
     uniform_field: struct { block: u32, field: u32 },
     texture: u32,
     constant: u32,
+    /// A `private` value of this stage's.
+    private: u32,
     /// `position`: the clip-space vertex output.
     position,
     /// `target`: the fragment colour output.
@@ -572,6 +580,15 @@ pub const Constant = struct {
     offset: u32,
 };
 
+/// `private vec4 coat;`: a value of one stage's run, one pixel's or one vertex's,
+/// that its functions read and write. What it holds before it is written is not
+/// said, and the two stages have one each, never the same.
+pub const Private = struct {
+    name: []const u8,
+    ty: Type,
+    offset: u32,
+};
+
 pub const Parameter = struct {
     name: []const u8,
     ty: Type,
@@ -598,6 +615,7 @@ pub const Program = struct {
     blocks: []UniformBlock = &.{},
     textures: []Texture = &.{},
     constants: []Constant = &.{},
+    privates: []const Private = &.{},
     functions: []Function = &.{},
     vertex: ?Stage = null,
     fragment: ?Stage = null,

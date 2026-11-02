@@ -94,7 +94,7 @@ pub const Dialect = enum {
 /// written where they are declared - and in both GLSLs, where 3.30 reads it
 /// and does nothing, so they stay one text.
 fn precisionOf(ty: ast.Type) []const u8 {
-    return if (ty == .texture2d_shadow or ty == .texture3d) "highp " else "";
+    return if (ty == .texture2d_shadow or ty == .texture3d or ty == .texture2d_array) "highp " else "";
 }
 
 /// Write one stage as GLSL 3.30 core.
@@ -167,6 +167,9 @@ pub fn emitDialect(
         try w.writeAll(";\n");
     }
     if (program.constants.len > 0) try w.writeByte('\n');
+
+    for (program.privates) |p| try w.print("{s} {s};\n", .{ p.ty.glsl(), p.name });
+    if (program.privates.len > 0) try w.writeByte('\n');
 
     // Prototypes first, so a function may call one declared after it.
     if (program.functions.len > 0) {

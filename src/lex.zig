@@ -54,6 +54,7 @@ pub const Kind = enum {
     kw_varying,
     kw_uniform,
     kw_const,
+    kw_private,
     kw_vertex,
     kw_fragment,
     kw_if,
@@ -106,6 +107,7 @@ pub const Kind = enum {
             .kw_varying => "`varying`",
             .kw_uniform => "`uniform`",
             .kw_const => "`const`",
+            .kw_private => "`private`",
             .kw_vertex => "`vertex`",
             .kw_fragment => "`fragment`",
             .kw_if => "`if`",
@@ -160,6 +162,7 @@ const keywords = std.StaticStringMap(Kind).initComptime(.{
     .{ "varying", .kw_varying },
     .{ "uniform", .kw_uniform },
     .{ "const", .kw_const },
+    .{ "private", .kw_private },
     .{ "vertex", .kw_vertex },
     .{ "fragment", .kw_fragment },
     .{ "if", .kw_if },
@@ -431,10 +434,10 @@ test "a block comment that never ends says so" {
 }
 
 test "keywords are keywords and everything else is a name" {
-    const kinds = try kindsOf("attribute varying uniform const vertex fragment if else for while return discard true false vec4");
+    const kinds = try kindsOf("attribute varying uniform const private vertex fragment if else for while return discard true false vec4");
     defer testing.allocator.free(kinds);
     try testing.expectEqualSlices(Kind, &.{
-        .kw_attribute, .kw_varying, .kw_uniform, .kw_const, .kw_vertex,
+        .kw_attribute, .kw_varying, .kw_uniform, .kw_const, .kw_private, .kw_vertex,
         .kw_fragment,  .kw_if,      .kw_else,    .kw_for,   .kw_while,
         .kw_return,    .kw_discard, .kw_true,    .kw_false, .identifier,
         .eof,

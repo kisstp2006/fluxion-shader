@@ -100,6 +100,7 @@ fn program(self: *Parser) Error!ast.Program {
     var blocks: std.ArrayList(ast.UniformBlock) = .empty;
     var textures: std.ArrayList(ast.Texture) = .empty;
     var constants: std.ArrayList(ast.Constant) = .empty;
+    var privates: std.ArrayList(ast.Private) = .empty;
     var functions: std.ArrayList(ast.Function) = .empty;
     var vertex: ?ast.Stage = null;
     var fragment: ?ast.Stage = null;
@@ -111,6 +112,7 @@ fn program(self: *Parser) Error!ast.Program {
             .kw_varying => try varyings.append(self.arena, try self.varying()),
             .kw_uniform => try blocks.append(self.arena, try self.uniformBlock()),
             .kw_const => try constants.append(self.arena, try self.constant()),
+            .kw_private => try privates.append(self.arena, try self.private()),
             .kw_vertex, .kw_fragment => {
                 _ = self.advance();
                 const stage: ast.Stage = .{ .body = try self.block(), .offset = token.offset };
@@ -145,10 +147,20 @@ fn program(self: *Parser) Error!ast.Program {
         .blocks = blocks.items,
         .textures = textures.items,
         .constants = constants.items,
+        .privates = privates.items,
         .functions = functions.items,
         .vertex = vertex,
         .fragment = fragment,
     };
+}
+
+/// `private vec4 coat;`
+fn private(self: *Parser) Error!ast.Private {
+    const keyword = self.advance();
+    const ty = try self.typeName();
+    const name = try self.expect(.identifier);
+    _ = try self.expect(.semicolon);
+    return .{ .name = name.bytes, .ty = ty, .offset = keyword.offset };
 }
 
 /// `attribute vec2 corner : 0;`

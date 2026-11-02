@@ -121,6 +121,8 @@ pub const Texture = struct {
     shadow: bool = false,
     /// A `texture3d`: what is bound there is a volume.
     volume: bool = false,
+    /// A `texture2d_array`: what is bound there has layers.
+    layered: bool = false,
 };
 
 arena: std.heap.ArenaAllocator,

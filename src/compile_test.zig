@@ -514,6 +514,82 @@ test "a volume is read at a place inside it, filtered or at a level, and is said
     try testing.expect(!module.textures[1].volume);
 }
 
+test "layers of a picture are read at a place and a layer, filtered, at a level or by a bias, and are said to be layers" {
+    var module = try build(@import("corpus.zig").layered);
+    defer module.deinit();
+
+    try expectContains(module.glsl.fragment, "uniform highp sampler2DArray maps;");
+    try expectContains(module.glsl_es.fragment, "uniform highp sampler2DArray maps;");
+    try expectContains(module.glsl.fragment, "texture(maps, vec3(at, 2.0))");
+    try expectContains(module.glsl.fragment, "textureLod(maps, vec3(at, 3.0), 2.0)");
+    try expectContains(module.glsl.fragment, "texture(maps, vec3(at, 4.0), (-0.5))");
+    try expectContains(module.glsl.vertex, "textureLod(maps, vec3(spot.xy, 1.0), 0.0)");
+    try expectContains(module.hlsl.fragment, "Texture2DArray maps : register(t0);");
+    try expectContains(module.hlsl.fragment, "SamplerState maps_sampler : register(s0);");
+    try expectContains(module.hlsl.fragment, "maps.SampleBias(maps_sampler, float3(fluxion_in.at, 4.0), (-0.5))");
+    try testing.expect(module.spirv.fragment.len > 0 and module.spirv.vertex.len > 0);
+
+    try testing.expectEqual(@as(usize, 2), module.textures.len);
+    try testing.expect(module.textures[0].layered and !module.textures[0].volume and !module.textures[0].shadow);
+    try testing.expect(!module.textures[1].layered);
+}
+
+test "a private value is what a stage's functions share, a stage of its own each" {
+    var module = try build(
+        \\attribute vec2 corner : 0;
+        \\private vec4 coat;
+        \\private float weight;
+        \\void setCoat(float w) {
+        \\    coat = vec4(w);
+        \\    coat.xy = vec2(w * 2.0);
+        \\    weight = w;
+        \\}
+        \\vec4 coated() {
+        \\    return coat * weight;
+        \\}
+        \\vertex {
+        \\    setCoat(0.5);
+        \\    position = coated();
+        \\}
+        \\fragment {
+        \\    setCoat(1.0);
+        \\    target = coated();
+        \\}
+    );
+    defer module.deinit();
+    try expectContains(module.glsl.fragment, "vec4 coat;\nfloat weight;\n");
+    try expectContains(module.glsl_es.vertex, "vec4 coat;\nfloat weight;\n");
+    try expectContains(module.hlsl.fragment, "static float4 coat;\nstatic float weight;\n");
+    try testing.expect(module.spirv.fragment.len > 0 and module.spirv.vertex.len > 0);
+}
+
+test "a private value is a number, and its name is its own" {
+    try expectRefused(
+        \\private texture2d picture;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = vec4(0.0); }
+    , "private value");
+    try expectRefused(
+        \\private vec4 coat;
+        \\const float coat = 1.0;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = vec4(0.0); }
+    , "coat");
+}
+
+test "layers are read at three numbers, and are not compared with" {
+    try expectRefused(
+        \\texture2d_array maps : 0;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = sample(maps, vec2(0.5)); }
+    , "the coordinate");
+    try expectRefused(
+        \\texture2d_array maps : 0;
+        \\vertex { position = vec4(0.0); }
+        \\fragment { target = vec4(sample_compare(maps, vec2(0.5), 0.5)); }
+    , "sample_compare");
+}
+
 test "a volume is read at three numbers, and a picture at two" {
     try expectRefused(
         \\texture3d fog : 0;

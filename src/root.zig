@@ -348,7 +348,7 @@ fn blocksOf(keep: Allocator, program: *const ast.Program) Allocator.Error![]cons
 fn texturesOf(keep: Allocator, program: *const ast.Program) Allocator.Error![]const Module.Texture {
     const out = try keep.alloc(Module.Texture, program.textures.len);
     for (program.textures, out) |t, *entry| {
-        entry.* = .{ .name = try keep.dupe(u8, t.name), .slot = t.slot, .shadow = t.ty == .texture2d_shadow, .volume = t.ty == .texture3d };
+        entry.* = .{ .name = try keep.dupe(u8, t.name), .slot = t.slot, .shadow = t.ty == .texture2d_shadow, .volume = t.ty == .texture3d, .layered = t.ty == .texture2d_array };
     }
     return out;
 }

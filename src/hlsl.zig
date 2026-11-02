@@ -21,6 +21,7 @@
 //! | `sample_bias(t, uv, bias)` | `t.SampleBias(t_sampler, uv, bias)` |
 //! | `texture2d_shadow s` | a `Texture2D` and a `SamplerComparisonState` |
 //! | `texture3d v` | a `Texture3D` and a `SamplerState` |
+//! | `texture2d_array l` | a `Texture2DArray` and a `SamplerState` |
 //! | `sample_compare(s, uv, depth)` | `s.SampleCmpLevelZero(s_sampler, uv, depth)` |
 //! | `fract`, `mix`, `inversesqrt` | `frac`, `lerp`, `rsqrt` |
 //! | `m * v` | `mul(m, v)` |
@@ -109,6 +110,9 @@ pub fn emit(
         try w.writeAll(";\n");
     }
     if (program.constants.len > 0) try w.writeByte('\n');
+
+    for (program.privates) |p| try w.print("static {s} {s};\n", .{ p.ty.hlsl(), p.name });
+    if (program.privates.len > 0) try w.writeByte('\n');
 
     // The two structs. The vertex stage takes the first and returns the
     // second; the fragment stage takes the second.

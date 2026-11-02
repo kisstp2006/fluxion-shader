@@ -42,6 +42,7 @@ pub const all = [_]Shader{
     .{ .name = "loops without a condition", .source = loops_without_a_condition, .hlsl_valid = false },
     .{ .name = "shadow map", .source = shadow_map },
     .{ .name = "volume", .source = volume },
+    .{ .name = "layered", .source = layered },
     .{ .name = "biased", .source = biased },
 };
 
@@ -673,6 +674,28 @@ pub const volume =
     \\    vec4 air = sample(fog, inside);
     \\    vec4 far = sample_level(fog, vec3(inside.xy, 1.0), 2.0);
     \\    target = vec4(air.rgb + far.rgb * thick, 1.0) * sample(picture, inside.xy);
+    \\}
+;
+
+/// Layers of a picture read filtered, at a level, and a level from the
+/// derivatives moved by a bias: the coordinate is a place and which layer.
+pub const layered =
+    \\attribute vec3 spot : 0;
+    \\varying vec2 at;
+    \\
+    \\texture2d_array maps : 0;
+    \\texture2d picture : 1;
+    \\
+    \\vertex {
+    \\    at = spot.xy;
+    \\    position = vec4(spot, sample_level(maps, vec3(spot.xy, 1.0), 0.0).a);
+    \\}
+    \\
+    \\fragment {
+    \\    vec4 one = sample(maps, vec3(at, 2.0));
+    \\    vec4 two = sample_level(maps, vec3(at, 3.0), 2.0);
+    \\    vec4 three = sample_bias(maps, vec3(at, 4.0), -0.5);
+    \\    target = (one + two + three) * sample(picture, at);
     \\}
 ;
 

@@ -250,6 +250,7 @@ const Emitter = struct {
     function_state: []u8 = &.{},
     /// Functions in the order to write them: callees first.
     function_order: std.ArrayList(u32) = .empty,
+    private_vars: []u32 = &.{},
     constant_active: []bool = &.{},
     constant_seen: []bool = &.{},
 
@@ -283,6 +284,8 @@ const Emitter = struct {
         @memset(self.function_ids, 0);
         self.function_state = try self.a().alloc(u8, program.functions.len);
         @memset(self.function_state, 0);
+        self.private_vars = try self.a().alloc(u32, program.privates.len);
+        @memset(self.private_vars, 0);
         self.constant_active = try self.a().alloc(bool, program.constants.len);
         @memset(self.constant_active, false);
         self.constant_seen = try self.a().alloc(bool, program.constants.len);
@@ -335,7 +338,7 @@ const Emitter = struct {
             .mat2, .mat3, .mat4 => try self.b.intern(.type_matrix, &.{
                 try self.typeId(ast.Type.vector(ty.dimension()).?), ty.dimension(),
             }),
-            .texture2d, .texture2d_shadow, .texture3d => blk: {
+            .texture2d, .texture2d_shadow, .texture3d, .texture2d_array => blk: {
                 // A 2D float image - or a volume - that is sampled, unknown
                 // format, and the combination of it with a sampler: what
                 // `sample` takes. A shadow texture is a depth image, which is
@@ -344,7 +347,7 @@ const Emitter = struct {
                     try self.typeId(.float),
                     @backingInt(if (ty == .texture3d) op.Dim.@"3d" else op.Dim.@"2d"),
                     @intFromBool(ty == .texture2d_shadow), // a depth image
-                    0, // not arrayed
+                    @intFromBool(ty == .texture2d_array),
                     0, // not multisampled
                     1, // used with a sampler
                     @backingInt(op.ImageFormat.unknown),
@@ -401,6 +404,13 @@ const Emitter = struct {
     // ---------------------------------------------------------------------
     // The interface and the resources
     // ---------------------------------------------------------------------
+
+    /// A `private` value's variable, made the first time it is reached.
+    fn privateVariable(self: *Emitter, index: u32) Allocator.Error!u32 {
+        const slot = &self.private_vars[index];
+        if (slot.* == 0) slot.* = try self.globalVariable(.private, try self.typeId(self.program.privates[index].ty));
+        return slot.*;
+    }
 
     /// A module-scope variable, with a fresh id.
     fn globalVariable(self: *Emitter, class: op.StorageClass, ty: u32) Allocator.Error!u32 {
@@ -889,6 +899,7 @@ const Emitter = struct {
                         return .{ .variable = local.variable, .ty = local.ty };
                     },
                     .varying => |i| return .{ .variable = self.varying_vars[i], .ty = self.program.varyings[i].ty },
+                    .private => |i| return .{ .variable = try self.privateVariable(i), .ty = self.program.privates[i].ty },
                     .position => return .{ .variable = self.position_var, .ty = .vec4 },
                     .target => return .{ .variable = self.target_var, .ty = .vec4 },
                     else => return self.unsupported("a write to something that cannot be written"),
@@ -1034,6 +1045,7 @@ const Emitter = struct {
             },
             .attribute => |i| return self.load(self.attribute_vars[i], program.attributes[i].ty),
             .varying => |i| return self.load(self.varying_vars[i], program.varyings[i].ty),
+            .private => |i| return self.load(try self.privateVariable(i), program.privates[i].ty),
             .position => return self.load(self.position_var, .vec4),
             .target => return self.load(self.target_var, .vec4),
             .vertex_index => return self.load(try self.builtinInput(.vertex_index), .int),

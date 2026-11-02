@@ -194,6 +194,10 @@ fn checkDeclarations(self: *Sema) Error!void {
         try self.declareGlobal(&seen, c.name, c.offset);
         if (c.ty.isTexture()) self.diagnostics.report(c.offset, "a texture is not a constant", .{});
     }
+    for (self.program.privates) |p| {
+        try self.declareGlobal(&seen, p.name, p.offset);
+        if (!p.ty.isNumeric()) self.diagnostics.report(p.offset, "a private value is a number, a vector or a matrix, and this is {s}", .{p.ty.glsl()});
+    }
     for (self.program.functions) |f| {
         try self.declareGlobal(&seen, f.name, f.offset);
         var params: std.StringHashMapUnmanaged(void) = .empty;
@@ -659,7 +663,7 @@ fn isAssignable(self: *Sema, target: *ast.Expr) bool {
         return false;
     }
     return switch (base.kind.name.binding) {
-        .local => true,
+        .local, .private => true,
         .position, .target, .varying => true,
         .attribute => {
             self.diagnostics.report(target.offset, "an attribute is what the vertex buffer said; it cannot be written", .{});
@@ -791,6 +795,12 @@ fn nameExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
         if (std.mem.eql(u8, c.name, text)) {
             expr.kind.name.binding = .{ .constant = @intCast(index) };
             return c.ty;
+        }
+    }
+    for (self.program.privates, 0..) |p, index| {
+        if (std.mem.eql(u8, p.name, text)) {
+            expr.kind.name.binding = .{ .private = @intCast(index) };
+            return p.ty;
         }
     }
     for (self.program.blocks, 0..) |block, bi| {
@@ -1016,11 +1026,11 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture2d, and a texture2d_shadow is read with `sample_compare`", .{builtin});
                 return .void;
             }
-            if (types[0] != .texture2d and types[0] != .texture3d) {
+            if (types[0] != .texture2d and types[0] != .texture3d and types[0] != .texture2d_array) {
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture, and this is {s}", .{ builtin, types[0].glsl() });
                 return .void;
             }
-            // A place on a picture, or in a volume.
+            // A place on a picture, in a volume, or on a layer.
             if (!self.coerce(args[1], types[0].coordinate(), types[1], "the coordinate")) return .void;
             if (found.typing == .sample_level and !self.coerce(args[2], .float, types[2], if (builtin == .sample_bias) "the bias" else "the level")) return .void;
             return .vec4;

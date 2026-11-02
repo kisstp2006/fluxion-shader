@@ -23,11 +23,11 @@ pub const Problem = Diagnostics.Problem;
 // ---------------------------------------------------------------------------
 // The words
 
-pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", "vertex", "fragment" };
+pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", "private", "vertex", "fragment" };
 pub const control = [_][]const u8{ "if", "else", "for", "while", "return", "discard" };
 pub const constants = [_][]const u8{ "true", "false" };
 
-/// Every type's name, `void` to `texture3d`.
+/// Every type's name, `void` to `texture2d_array`.
 pub const types = blk: {
     const fields = fx_meta.enumFields(@typeInfo(ast.Type).@"enum");
     var names: [fields.len][]const u8 = undefined;
@@ -108,12 +108,14 @@ pub const type_docs = [_]Word{
     .{ .name = "texture2d", .detail = "texture2d", .doc = "A picture, read with `sample` or `sample_level`." },
     .{ .name = "texture2d_shadow", .detail = "texture2d_shadow", .doc = "A depth picture, read by comparing with it: `sample_compare`. A shadow map." },
     .{ .name = "texture3d", .detail = "texture3d", .doc = "A volume - slices of a picture - read at a place inside it, from nought to one each way, with `sample` or `sample_level`." },
+    .{ .name = "texture2d_array", .detail = "texture2d_array", .doc = "Layers of a picture, all of one size, read at a place on a picture and which layer, a `vec3`, with `sample`, `sample_level` or `sample_bias`." },
 };
 
 pub const keyword_docs = [_]Word{
     .{ .name = "attribute", .detail = "attribute TYPE NAME : LOCATION;", .doc = "What each vertex brings with it, for the vertex stage." },
     .{ .name = "varying", .detail = "varying TYPE NAME;", .doc = "What the vertex stage hands the fragment stage, blended across the triangle." },
     .{ .name = "uniform", .detail = "uniform NAME : SLOT { TYPE NAME; ... }", .doc = "A block of numbers the program sets for a whole draw. A field may say what it starts as: `float strength = 0.5;`." },
+    .{ .name = "private", .detail = "private TYPE NAME;", .doc = "A value of one stage's run, one pixel's or one vertex's, that its functions read and write. What it holds before it is written is not said." },
     .{ .name = "const", .detail = "const TYPE NAME = VALUE;", .doc = "A value that never changes." },
     .{ .name = "vertex", .detail = "vertex { ... }", .doc = "The vertex stage: once for every vertex, writing `position`." },
     .{ .name = "fragment", .detail = "fragment { ... }", .doc = "The fragment stage: once for every pixel, writing `target`." },
@@ -312,7 +314,7 @@ fn declarations(arena: Allocator, source: []const u8, lexemes: []const Lexeme) A
         if (in_uniform) {
             decl.kind = .field;
             decl.scope = whole;
-        } else if ((std.mem.eql(u8, word, "texture2d") or std.mem.eql(u8, word, "texture2d_shadow") or std.mem.eql(u8, word, "texture3d")) and depth == 0) {
+        } else if ((std.mem.eql(u8, word, "texture2d") or std.mem.eql(u8, word, "texture2d_shadow") or std.mem.eql(u8, word, "texture3d") or std.mem.eql(u8, word, "texture2d_array")) and depth == 0) {
             decl.kind = .texture;
         } else if (depth == 0 and !in_params and std.mem.eql(u8, after_text, "(")) {
             decl.kind = .function;
