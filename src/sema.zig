@@ -184,6 +184,8 @@ fn checkDeclarations(self: *Sema) Error!void {
         try self.declareGlobal(&seen, v.name, v.offset);
         if (!v.ty.isNumeric() or v.ty.isMatrix()) {
             self.diagnostics.report(v.offset, "a varying is a float or a vector, not {s}", .{v.ty.glsl()});
+        } else if (v.ty.isInteger() and v.ty != .int) {
+            self.diagnostics.report(v.offset, "a varying of whole numbers is an `int`: a {s} would be spelled another way on every target", .{v.ty.glsl()});
         }
     }
     for (self.program.textures) |t| {
@@ -286,7 +288,7 @@ fn defaultOf(self: *Sema, field: *ast.BlockField, written: *const ast.Expr) Allo
     };
     const fits = switch (field.ty) {
         .float => got.ty == .float or got.ty == .int,
-        .int => got.ty == .int,
+        .int, .uint => got.ty == .int,
         else => got.ty == field.ty,
     };
     if (!fits) {
@@ -639,10 +641,12 @@ fn assignment(self: *Sema, assign: *ast.Stmt.Assign, offset: u32) Error!void {
 
     if (assign.op.binary()) |op| {
         // `a += b` is `a = a + b`, so it is checked as one.
-        const result = self.binaryResult(op, target, value, assign.value.offset) orelse return;
+        var given = value;
+        if (target.scalar() == .uint and self.coerceQuietly(assign.value, .uint, value)) given = .uint;
+        const result = self.binaryResult(op, target, given, assign.value.offset) orelse return;
         if (result != target) {
             self.diagnostics.report(offset, "`{s}` on {s} and {s} gives {s}, which is not what it is being assigned to", .{
-                assign.op.spelling(), target.glsl(), value.glsl(), result.glsl(),
+                assign.op.spelling(), target.glsl(), given.glsl(), result.glsl(),
             });
         }
         return;
@@ -730,7 +734,7 @@ pub fn writesTo(statements: []const ast.Stmt, what: std.meta.Tag(ast.Binding)) b
 
 fn expression(self: *Sema, expr: *ast.Expr) Error!ast.Type {
     expr.ty = switch (expr.kind) {
-        .number => |number| if (number.is_float) .float else .int,
+        .number => |number| if (number.is_unsigned) .uint else if (number.is_float) .float else .int,
         .boolean => .bool,
         .name => try self.nameExpr(expr),
         .field => try self.fieldExpr(expr),
@@ -748,12 +752,19 @@ fn expression(self: *Sema, expr: *ast.Expr) Error!ast.Type {
                     self.diagnostics.report(expr.offset, "`!` takes a bool, not {s}", .{ty.glsl()});
                     break :blk .void;
                 },
+                .bit_not => if (!ty.isInteger()) {
+                    self.diagnostics.report(expr.offset, "`~` turns over the bits of whole numbers, not of {s}", .{ty.glsl()});
+                    break :blk .void;
+                },
             }
             break :blk ty;
         },
         .binary => |binary| blk: {
-            const lhs = try self.expression(binary.lhs);
-            const rhs = try self.expression(binary.rhs);
+            var lhs = try self.expression(binary.lhs);
+            var rhs = try self.expression(binary.rhs);
+            // A whole number written beside a `uint` is one.
+            if (rhs.scalar() == .uint and self.coerceQuietly(binary.lhs, .uint, lhs)) lhs = .uint;
+            if (lhs.scalar() == .uint and self.coerceQuietly(binary.rhs, .uint, rhs)) rhs = .uint;
             break :blk self.binaryResult(binary.op, lhs, rhs, expr.offset) orelse .void;
         },
         .ternary => |ternary| blk: {
@@ -910,7 +921,7 @@ fn indexExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
     self.indexing = false;
 
     const which = try self.expression(index.index);
-    if (which != .void and which != .int) {
+    if (which != .void and which != .int and which != .uint) {
         self.diagnostics.report(index.index.offset, "an element is chosen by an int, not {s}", .{which.glsl()});
         return .void;
     }
@@ -946,7 +957,7 @@ fn fieldExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
     if (base == .void) return .void;
     const letters = expr.kind.field.name;
 
-    if (!base.isVector()) {
+    if (!base.isAnyVector()) {
         self.diagnostics.report(expr.offset, "a {s} has no `{s}`; only a vector has parts", .{ base.glsl(), letters });
         return .void;
     }
@@ -980,7 +991,7 @@ fn fieldExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
         }
     }
 
-    return ast.Type.vector(@intCast(letters.len)).?;
+    return ast.Type.vectorOf(base.scalar(), @intCast(letters.len)).?;
 }
 
 // -------------------------------------------------------------------------
@@ -1136,22 +1147,42 @@ fn construct(self: *Sema, expr: *ast.Expr, ty: ast.Type) Error!ast.Type {
         return ty;
     }
 
-    // A vector: one scalar fills it, or the parts add up to its width.
+    // A vector: one scalar fills it, a vector of another kind as wide is
+    // converted lane by lane, or the parts add up to its width.
     const width = ty.components();
+    const base = ty.scalar();
     if (args.len == 1 and types[0].isScalar()) {
-        _ = self.coerce(args[0], .float, types[0], "this value");
+        if (base == .float) {
+            _ = self.coerce(args[0], .float, types[0], "this value");
+        } else if (types[0] == .bool) {
+            self.diagnostics.report(args[0].offset, "a bool is not a whole number; `{s}(b ? 1 : 0)` says which", .{ty.glsl()});
+            return .void;
+        } else _ = self.coerceQuietly(args[0], base, types[0]);
         return ty;
     }
+    if (args.len == 1 and types[0].isAnyVector() and types[0].components() == width) return ty;
 
     var total: u32 = 0;
     for (args, types) |arg, at| {
-        if (at == .int) {
+        if (base == .float and at == .int) {
             _ = self.coerce(arg, .float, at, "this part");
             total += 1;
             continue;
         }
-        if (at != .float and !at.isVector()) {
+        if (at.isScalar()) {
+            if (at == base or self.coerceQuietly(arg, base, at)) {
+                total += 1;
+                continue;
+            }
+            self.diagnostics.report(arg.offset, "a {s} is not part of a {s}; convert it: `{s}(x)`", .{ at.glsl(), ty.glsl(), base.glsl() });
+            return .void;
+        }
+        if (!at.isAnyVector()) {
             self.diagnostics.report(arg.offset, "a {s} is not part of a vector", .{at.glsl()});
+            return .void;
+        }
+        if (at.scalar() != base) {
+            self.diagnostics.report(arg.offset, "a {s} is not part of a {s}; convert it first", .{ at.glsl(), ty.glsl() });
             return .void;
         }
         total += at.components();
@@ -1199,16 +1230,27 @@ fn binaryResult(self: *Sema, op: ast.BinaryOp, lhs: ast.Type, rhs: ast.Type, off
         return .bool;
     }
 
-    if (op == .remainder) {
-        if (lhs != .int or rhs != .int) {
-            self.diagnostics.report(offset, "`%` is for whole numbers; `mod` is the one for floats", .{});
+    // What only whole numbers have: the remainder, and their bits.
+    if (op == .remainder or op.isBitwise()) {
+        if (!lhs.isInteger() or !rhs.isInteger()) {
+            if (op == .remainder) {
+                self.diagnostics.report(offset, "`%` is for whole numbers; `mod` is the one for floats", .{});
+            } else self.diagnostics.report(offset, "`{s}` works on the bits of whole numbers, and these are {s} and {s}", .{ op.spelling(), lhs.glsl(), rhs.glsl() });
             return null;
         }
-        return .int;
+        return self.wholeResult(op, lhs, rhs, offset);
     }
 
     if (!lhs.isNumeric() or !rhs.isNumeric()) {
         self.diagnostics.report(offset, "`{s}` needs numbers, and these are {s} and {s}", .{ op.spelling(), lhs.glsl(), rhs.glsl() });
+        return null;
+    }
+
+    // Whole numbers among themselves; and a `uint` or a vector of whole
+    // numbers never meets a float without being converted, as an `int` may.
+    if (lhs.isInteger() and rhs.isInteger()) return self.wholeResult(op, lhs, rhs, offset);
+    if ((lhs.isInteger() and lhs != .int) or (rhs.isInteger() and rhs != .int)) {
+        self.diagnostics.report(offset, "`{s}` between {s} and {s}: convert the whole numbers to floats first", .{ op.spelling(), lhs.glsl(), rhs.glsl() });
         return null;
     }
 
@@ -1252,6 +1294,22 @@ fn binaryResult(self: *Sema, op: ast.BinaryOp, lhs: ast.Type, rhs: ast.Type, off
     return null;
 }
 
+/// Two whole numbers, or vectors of them, under `op`: of one kind - an `int`
+/// and a `uint` do not mix - and the same width, or a vector and one of its
+/// scalars, which goes to every lane. A shift moves a vector by a vector or
+/// by one amount, and a scalar by a scalar.
+fn wholeResult(self: *Sema, op: ast.BinaryOp, lhs: ast.Type, rhs: ast.Type, offset: u32) ?ast.Type {
+    if (lhs.scalar() != rhs.scalar()) {
+        self.diagnostics.report(offset, "`{s}` on {s} and {s}: an int and a uint do not mix; convert one", .{ op.spelling(), lhs.glsl(), rhs.glsl() });
+        return null;
+    }
+    if (lhs == rhs) return lhs;
+    if (rhs.isScalar()) return lhs;
+    if (lhs.isScalar() and !op.isShift()) return rhs;
+    self.diagnostics.report(offset, "`{s}` is not defined between {s} and {s}", .{ op.spelling(), lhs.glsl(), rhs.glsl() });
+    return null;
+}
+
 /// Make `expr` a `wanted`, or say why it cannot be.
 fn coerce(self: *Sema, expr: *ast.Expr, wanted: ast.Type, actual: ast.Type, what: []const u8) bool {
     if (actual == .void) return false;
@@ -1261,14 +1319,23 @@ fn coerce(self: *Sema, expr: *ast.Expr, wanted: ast.Type, actual: ast.Type, what
 }
 
 /// The one conversion this language does on its own: a whole number written
-/// where a float belongs. It happens to the literal rather than around it, so
-/// `1` becomes `1.0` in the emitted source and no cast appears anywhere.
+/// where a float belongs, or where a `uint` does. It happens to the literal
+/// rather than around it, so `1` becomes `1.0` or `1u` in the emitted source
+/// and no cast appears anywhere.
 fn coerceQuietly(self: *Sema, expr: *ast.Expr, wanted: ast.Type, actual: ast.Type) bool {
     _ = self;
     if (actual == wanted) return true;
-    if (wanted == .float and actual == .int and expr.kind == .number) {
+    if (actual != .int or expr.kind != .number) return false;
+    const bytes = expr.kind.number.bytes;
+    const hex = std.mem.startsWith(u8, bytes, "0x") or std.mem.startsWith(u8, bytes, "0X");
+    if (wanted == .float and !hex) {
         expr.kind.number.is_float = true;
         expr.ty = .float;
+        return true;
+    }
+    if (wanted == .uint) {
+        expr.kind.number.is_unsigned = true;
+        expr.ty = .uint;
         return true;
     }
     return false;

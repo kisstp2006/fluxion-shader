@@ -361,6 +361,11 @@ fn assignmentOrCall(self: *Parser, token: lex.Token) Error!ast.Stmt {
         .minus_equal => .subtract,
         .star_equal => .multiply,
         .slash_equal => .divide,
+        .amp_equal => .bit_and,
+        .pipe_equal => .bit_or,
+        .caret_equal => .bit_xor,
+        .less_less_equal => .shift_left,
+        .greater_greater_equal => .shift_right,
         else => {
             if (target.kind != .call) {
                 return self.fail(token.offset, "this is a value, not a statement; assign it to something or take it out", .{});
@@ -508,11 +513,42 @@ fn logicalOr(self: *Parser) Error!*ast.Expr {
 }
 
 fn logicalAnd(self: *Parser) Error!*ast.Expr {
-    var lhs = try self.equality();
+    var lhs = try self.bitOr();
     while (self.check(.and_and)) {
         const at = self.advance();
-        const rhs = try self.equality();
+        const rhs = try self.bitOr();
         lhs = try self.node(at.offset, .{ .binary = .{ .op = .logical_and, .lhs = lhs, .rhs = rhs } });
+    }
+    return lhs;
+}
+
+// `|` below `^` below `&` below `==`, as C has them.
+fn bitOr(self: *Parser) Error!*ast.Expr {
+    var lhs = try self.bitXor();
+    while (self.check(.pipe)) {
+        const at = self.advance();
+        const rhs = try self.bitXor();
+        lhs = try self.node(at.offset, .{ .binary = .{ .op = .bit_or, .lhs = lhs, .rhs = rhs } });
+    }
+    return lhs;
+}
+
+fn bitXor(self: *Parser) Error!*ast.Expr {
+    var lhs = try self.bitAnd();
+    while (self.check(.caret)) {
+        const at = self.advance();
+        const rhs = try self.bitAnd();
+        lhs = try self.node(at.offset, .{ .binary = .{ .op = .bit_xor, .lhs = lhs, .rhs = rhs } });
+    }
+    return lhs;
+}
+
+fn bitAnd(self: *Parser) Error!*ast.Expr {
+    var lhs = try self.equality();
+    while (self.check(.amp)) {
+        const at = self.advance();
+        const rhs = try self.equality();
+        lhs = try self.node(at.offset, .{ .binary = .{ .op = .bit_and, .lhs = lhs, .rhs = rhs } });
     }
     return lhs;
 }
@@ -532,13 +568,28 @@ fn equality(self: *Parser) Error!*ast.Expr {
 }
 
 fn comparison(self: *Parser) Error!*ast.Expr {
-    var lhs = try self.sum();
+    var lhs = try self.shift();
     while (true) {
         const op: ast.BinaryOp = switch (self.peek().kind) {
             .less => .less,
             .less_equal => .less_equal,
             .greater => .greater,
             .greater_equal => .greater_equal,
+            else => return lhs,
+        };
+        const at = self.advance();
+        const rhs = try self.shift();
+        lhs = try self.node(at.offset, .{ .binary = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+    }
+}
+
+// `<<` and `>>`, between the comparisons and the sums.
+fn shift(self: *Parser) Error!*ast.Expr {
+    var lhs = try self.sum();
+    while (true) {
+        const op: ast.BinaryOp = switch (self.peek().kind) {
+            .less_less => .shift_left,
+            .greater_greater => .shift_right,
             else => return lhs,
         };
         const at = self.advance();
@@ -580,6 +631,7 @@ fn unary(self: *Parser) Error!*ast.Expr {
     const op: ast.UnaryOp = switch (self.peek().kind) {
         .minus => .negate,
         .bang => .not,
+        .tilde => .bit_not,
         else => return self.postfix(),
     };
     const at = self.advance();
@@ -610,6 +662,7 @@ fn primary(self: *Parser) Error!*ast.Expr {
             return self.node(token.offset, .{ .number = .{
                 .bytes = token.bytes,
                 .is_float = token.isFloatLiteral(),
+                .is_unsigned = token.isUnsignedLiteral(),
             } });
         },
         .kw_true, .kw_false => {

@@ -17,14 +17,16 @@ const std = @import("std");
 
 /// Every type the language has.
 ///
-/// Deliberately short. `int` is here for loop counters and indices; there
-/// are no integer vectors and no user structs, because each of those is a
-/// place where `std140` and Direct3D's constant buffer packing stop
-/// agreeing, and a library that emitted both from one description would be
-/// promising something it could not keep. An array is a field of a uniform
-/// block and nothing else - `vec4 lights[16];` - read an element at a time,
-/// every element on a register of its own, where the two agree. See the
-/// README.
+/// Deliberately short. Whole numbers - `int`, `uint` and their vectors -
+/// are for counters, indices, texel coordinates and bits; they never cross
+/// from one stage to the next but as an `int`, because an integer varying is
+/// one more thing every target spells differently. There are no user
+/// structs: each is a place where `std140` and Direct3D's constant buffer
+/// packing stop agreeing, and a library that emitted both from one
+/// description would be promising something it could not keep. An array is
+/// a field of a uniform block and nothing else - `vec4 lights[16];` - read
+/// an element at a time, every element on a register of its own, where the
+/// two agree. See the README.
 pub const Type = enum {
     void,
     bool,
@@ -36,6 +38,14 @@ pub const Type = enum {
     mat2,
     mat3,
     mat4,
+    /// A whole number that is never negative, and its bits.
+    uint,
+    ivec2,
+    ivec3,
+    ivec4,
+    uvec2,
+    uvec3,
+    uvec4,
     texture2d,
     /// A depth picture read by comparing with it: a shadow map.
     texture2d_shadow,
@@ -62,6 +72,13 @@ pub const Type = enum {
             .mat2 => "mat2",
             .mat3 => "mat3",
             .mat4 => "mat4",
+            .uint => "uint",
+            .ivec2 => "ivec2",
+            .ivec3 => "ivec3",
+            .ivec4 => "ivec4",
+            .uvec2 => "uvec2",
+            .uvec3 => "uvec3",
+            .uvec4 => "uvec4",
             .texture2d => "sampler2D",
             .texture2d_shadow => "sampler2DShadow",
             .texture3d => "sampler3D",
@@ -81,6 +98,13 @@ pub const Type = enum {
             .mat2 => "float2x2",
             .mat3 => "float3x3",
             .mat4 => "float4x4",
+            .uint => "uint",
+            .ivec2 => "int2",
+            .ivec3 => "int3",
+            .ivec4 => "int4",
+            .uvec2 => "uint2",
+            .uvec3 => "uint3",
+            .uvec4 => "uint4",
             .texture2d, .texture2d_shadow => "Texture2D",
             .texture3d => "Texture3D",
             .texture2d_array => "Texture2DArray",
@@ -89,8 +113,61 @@ pub const Type = enum {
 
     pub fn isScalar(self: Type) bool {
         return switch (self) {
-            .bool, .int, .float => true,
+            .bool, .int, .uint, .float => true,
             else => false,
+        };
+    }
+
+    /// A vector of whole numbers: `ivec2` to `uvec4`.
+    pub fn isIntegerVector(self: Type) bool {
+        return switch (self) {
+            .ivec2, .ivec3, .ivec4, .uvec2, .uvec3, .uvec4 => true,
+            else => false,
+        };
+    }
+
+    /// A whole number or a vector of them.
+    pub fn isInteger(self: Type) bool {
+        return self == .int or self == .uint or self.isIntegerVector();
+    }
+
+    /// A vector of anything: floats or whole numbers.
+    pub fn isAnyVector(self: Type) bool {
+        return self.isVector() or self.isIntegerVector();
+    }
+
+    /// The scalar a value of this type is made of: `float` for a vector or a
+    /// matrix of floats, `int` or `uint` for a vector of whole numbers, and
+    /// a scalar is its own.
+    pub fn scalar(self: Type) Type {
+        return switch (self) {
+            .vec2, .vec3, .vec4, .mat2, .mat3, .mat4 => .float,
+            .ivec2, .ivec3, .ivec4 => .int,
+            .uvec2, .uvec3, .uvec4 => .uint,
+            else => self,
+        };
+    }
+
+    /// The vector of `width` of `base` - a scalar for one - or null where
+    /// there is none: of bools.
+    pub fn vectorOf(base: Type, width: u32) ?Type {
+        return switch (base) {
+            .float => vector(width),
+            .int => switch (width) {
+                1 => .int,
+                2 => .ivec2,
+                3 => .ivec3,
+                4 => .ivec4,
+                else => null,
+            },
+            .uint => switch (width) {
+                1 => .uint,
+                2 => .uvec2,
+                3 => .uvec3,
+                4 => .uvec4,
+                else => null,
+            },
+            else => null,
         };
     }
 
@@ -124,17 +201,17 @@ pub const Type = enum {
     pub fn isNumeric(self: Type) bool {
         return switch (self) {
             .int, .float, .vec2, .vec3, .vec4, .mat2, .mat3, .mat4 => true,
-            else => false,
+            else => self.isInteger(),
         };
     }
 
-    /// How many floats wide, for a scalar or a vector.
+    /// How many components wide, for a scalar or a vector.
     pub fn components(self: Type) u32 {
         return switch (self) {
-            .bool, .int, .float => 1,
-            .vec2 => 2,
-            .vec3 => 3,
-            .vec4 => 4,
+            .bool, .int, .uint, .float => 1,
+            .vec2, .ivec2, .uvec2 => 2,
+            .vec3, .ivec3, .uvec3 => 3,
+            .vec4, .ivec4, .uvec4 => 4,
             else => 0,
         };
     }
@@ -173,10 +250,10 @@ pub const Type = enum {
     /// `alignmentInBlock`.
     pub fn sizeInBlock(self: Type) u32 {
         return switch (self) {
-            .bool, .int, .float => 4,
-            .vec2 => 8,
-            .vec3 => 12,
-            .vec4 => 16,
+            .bool, .int, .uint, .float => 4,
+            .vec2, .ivec2, .uvec2 => 8,
+            .vec3, .ivec3, .uvec3 => 12,
+            .vec4, .ivec4, .uvec4 => 16,
             // A matrix is its columns, each one padded to sixteen bytes.
             .mat2 => 32,
             .mat3 => 48,
@@ -206,9 +283,9 @@ pub const Type = enum {
     /// account of the block layout.
     pub fn alignmentInBlock(self: Type) u32 {
         return switch (self) {
-            .bool, .int, .float => 4,
-            .vec2 => 8,
-            .vec3, .vec4, .mat2, .mat3, .mat4 => 16,
+            .bool, .int, .uint, .float => 4,
+            .vec2, .ivec2, .uvec2 => 8,
+            .vec3, .vec4, .mat2, .mat3, .mat4, .ivec3, .ivec4, .uvec3, .uvec4 => 16,
             else => 1,
         };
     }
@@ -312,7 +389,7 @@ pub const Builtin = enum {
     }
 };
 
-pub const UnaryOp = enum { negate, not };
+pub const UnaryOp = enum { negate, not, bit_not };
 
 pub const BinaryOp = enum {
     add,
@@ -328,6 +405,23 @@ pub const BinaryOp = enum {
     not_equal,
     logical_and,
     logical_or,
+    bit_and,
+    bit_or,
+    bit_xor,
+    shift_left,
+    shift_right,
+
+    /// `&`, `|`, `^`, `<<` and `>>`: what works on the bits of whole numbers.
+    pub fn isBitwise(self: BinaryOp) bool {
+        return switch (self) {
+            .bit_and, .bit_or, .bit_xor, .shift_left, .shift_right => true,
+            else => false,
+        };
+    }
+
+    pub fn isShift(self: BinaryOp) bool {
+        return self == .shift_left or self == .shift_right;
+    }
 
     pub fn isComparison(self: BinaryOp) bool {
         return switch (self) {
@@ -355,6 +449,11 @@ pub const BinaryOp = enum {
             .not_equal => "!=",
             .logical_and => "&&",
             .logical_or => "||",
+            .bit_and => "&",
+            .bit_or => "|",
+            .bit_xor => "^",
+            .shift_left => "<<",
+            .shift_right => ">>",
         };
     }
 };
@@ -365,6 +464,11 @@ pub const AssignOp = enum {
     subtract,
     multiply,
     divide,
+    bit_and,
+    bit_or,
+    bit_xor,
+    shift_left,
+    shift_right,
 
     /// The binary operator a compound assignment stands for, for the sake of
     /// type checking it.
@@ -375,6 +479,11 @@ pub const AssignOp = enum {
             .subtract => .subtract,
             .multiply => .multiply,
             .divide => .divide,
+            .bit_and => .bit_and,
+            .bit_or => .bit_or,
+            .bit_xor => .bit_xor,
+            .shift_left => .shift_left,
+            .shift_right => .shift_right,
         };
     }
 
@@ -385,6 +494,11 @@ pub const AssignOp = enum {
             .subtract => "-=",
             .multiply => "*=",
             .divide => "/=",
+            .bit_and => "&=",
+            .bit_or => "|=",
+            .bit_xor => "^=",
+            .shift_left => "<<=",
+            .shift_right => ">>=",
         };
     }
 };
@@ -423,6 +537,10 @@ pub const Expr = struct {
         /// and HLSL both accept the conversion and neither is improved by
         /// relying on it.
         is_float: bool,
+        /// Written with a `u`, or a whole number written where a `uint`
+        /// belongs: emitted with a `u` on it, since neither GLSL 3.30 nor
+        /// GLSL ES 3.00 turns an `int` into a `uint` by itself.
+        is_unsigned: bool = false,
     };
 
     pub const Name = struct {

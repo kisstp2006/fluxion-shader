@@ -407,6 +407,7 @@ fn expression(self: *Emitter, expr: *const ast.Expr) Emitter.Error!void {
             try self.w.writeAll(switch (unary.op) {
                 .negate => "-",
                 .not => "!",
+                .bit_not => "~",
             });
             try expression(self, unary.operand);
             try self.w.writeByte(')');

@@ -342,6 +342,7 @@ fn expression(self: *Emitter, expr: *const ast.Expr) Emitter.Error!void {
             try self.w.writeAll(switch (unary.op) {
                 .negate => "-",
                 .not => "!",
+                .bit_not => "~",
             });
             try expression(self, unary.operand);
             try self.w.writeByte(')');
@@ -369,6 +370,12 @@ fn expression(self: *Emitter, expr: *const ast.Expr) Emitter.Error!void {
 /// leaning on a conversion both languages would do quietly.
 pub fn writeNumber(w: *std.Io.Writer, number: ast.Expr.Number) std.Io.Writer.Error!void {
     try w.writeAll(number.bytes);
+    // A whole number where a `uint` belongs says so.
+    if (number.is_unsigned) {
+        const last = number.bytes[number.bytes.len - 1];
+        if (last != 'u' and last != 'U') try w.writeByte('u');
+        return;
+    }
     if (!number.is_float) return;
     for (number.bytes) |c| {
         if (c == '.' or c == 'e' or c == 'E') return;

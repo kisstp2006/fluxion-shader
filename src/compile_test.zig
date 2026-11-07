@@ -821,6 +821,84 @@ test "a stage that draws nothing says so" {
     try expectRefused("vertex { position = vec4(1.0); }", "no fragment stage");
 }
 
+test "whole numbers count, shift and mask, and are converted only when asked" {
+    const source =
+        \\attribute vec3 spot : 0;
+        \\attribute uvec4 bones : 1;
+        \\varying vec4 shade;
+        \\uint mixed(uint seed, uint salt) {
+        \\    uint h = seed ^ (salt << 5u);
+        \\    h = h * 0x9E3779B1u;
+        \\    h ^= h >> 16;
+        \\    h += 7;
+        \\    return h & 0xFFFFu;
+        \\}
+        \\vertex {
+        \\    uvec4 picked = bones & uvec4(255u);
+        \\    ivec2 cell = ivec2(spot.xy * 8.0);
+        \\    cell = (cell + 1) % 4;
+        \\    cell.x = -cell.x << 2;
+        \\    int sum = cell.x + cell.y;
+        \\    uint hash = mixed(picked.x | (picked.y << 8u), uint(sum));
+        \\    bool odd = (hash & 1u) == 1u;
+        \\    vec2 back = vec2(cell) + vec2(picked.zw);
+        \\    shade = vec4(float(hash) / 65535.0, back, odd ? 1.0 : 0.0);
+        \\    position = vec4(spot, 1.0) + vec4(float(~picked.x & 0u));
+        \\}
+        \\fragment { target = shade; }
+    ;
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = shader.compile(testing.allocator, source, &log.writer) catch |err| {
+        std.debug.print("\n{s}\n", .{log.written()});
+        return err;
+    };
+    defer module.deinit();
+    for ([_][]const u8{ module.glsl.vertex, module.glsl_es.vertex }) |text| {
+        // A whole number beside a `uint` is written as one: GLSL turns no
+        // `int` into a `uint` by itself.
+        try expectContains(text, "(h >> 16u)");
+        try expectContains(text, "h += 7u;");
+        try expectContains(text, "in uvec4 bones;");
+        try expectContains(text, "ivec2((spot.xy * 8.0))");
+    }
+    try expectContains(module.hlsl.vertex, "uint4 bones : ATTR1;");
+    try expectContains(module.hlsl.vertex, "int2 cell");
+    try toolchain.checkShader(testing.allocator, "whole numbers", source, true, .{});
+}
+
+test "whole numbers do not mix with each other or with floats unasked" {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "int a = 1; uint b = 2u; int c = a + b;", "do not mix" },
+        .{ "uint b = 2u; float c = b * 2.0;", "convert the whole numbers" },
+        .{ "float f = 2.0; float g = ~f;", "`~`" },
+        .{ "ivec2 v = ivec2(1); int s = 1 << v;", "not defined" },
+        .{ "vec2 f = vec2(1.0); ivec2 v = ivec2(1) + f;", "convert" },
+        .{ "float f = 1.5; int m = f & 1;", "bits of whole numbers" },
+        .{ "uvec2 u = uvec2(ivec2(1, 2)); ivec2 v = ivec2(u.x, 1);", "convert it" },
+    };
+    for (cases) |case| {
+        log.clearRetainingCapacity();
+        const source = try std.fmt.allocPrint(testing.allocator, "vertex {{ {s} position = vec4(1.0); }}\nfragment {{ target = vec4(1.0); }}", .{case[0]});
+        defer testing.allocator.free(source);
+        try testing.expectError(error.CompileFailed, shader.compile(testing.allocator, source, &log.writer));
+        expectContains(log.written(), case[1]) catch |err| {
+            std.debug.print("\n`{s}` said:\n{s}\n", .{ case[0], log.written() });
+            return err;
+        };
+    }
+    // Nor do they cross between the stages but as an `int`.
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\varying uvec2 seeds;
+        \\vertex { seeds = uvec2(1u); position = vec4(1.0); }
+        \\fragment { target = vec4(1.0); }
+    , &log.writer));
+    try expectContains(log.written(), "a varying of whole numbers is an `int`");
+}
+
 test "the fragment stage gives its own depth, from where it is and which side it shows" {
     const source =
         \\attribute vec3 spot : 0;

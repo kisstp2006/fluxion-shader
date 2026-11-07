@@ -40,6 +40,9 @@ pub const types = blk: {
 pub const outputs = [_]Word{
     .{ .name = "position", .detail = "vec4 position", .doc = "What the vertex stage writes: where the vertex is, in clip space." },
     .{ .name = "target", .detail = "vec4 target", .doc = "What the fragment stage writes: the pixel's colour." },
+    .{ .name = "frag_depth", .detail = "float frag_depth", .doc = "What the fragment stage may write: its depth, instead of the one it was drawn at, which it holds until then." },
+    .{ .name = "frag_coord", .detail = "vec2 frag_coord", .doc = "What the fragment stage reads: where it is on what is drawn into, in pixels, its centre on a half." },
+    .{ .name = "front_facing", .detail = "bool front_facing", .doc = "What the fragment stage reads: whether its triangle shows its front." },
 };
 
 /// A word the language has, with what it is and what it does.
@@ -105,6 +108,13 @@ pub const type_docs = [_]Word{
     .{ .name = "mat2", .detail = "mat2", .doc = "A two by two matrix of floats." },
     .{ .name = "mat3", .detail = "mat3", .doc = "A three by three matrix of floats." },
     .{ .name = "mat4", .detail = "mat4", .doc = "A four by four matrix of floats: a transform." },
+    .{ .name = "uint", .detail = "uint", .doc = "A whole number that is never negative, and its bits: `5u`, `0xFFu`." },
+    .{ .name = "ivec2", .detail = "ivec2", .doc = "Two whole numbers: a texel's place on a picture, for `texel_fetch`." },
+    .{ .name = "ivec3", .detail = "ivec3", .doc = "Three whole numbers." },
+    .{ .name = "ivec4", .detail = "ivec4", .doc = "Four whole numbers." },
+    .{ .name = "uvec2", .detail = "uvec2", .doc = "Two whole numbers that are never negative." },
+    .{ .name = "uvec3", .detail = "uvec3", .doc = "Three whole numbers that are never negative." },
+    .{ .name = "uvec4", .detail = "uvec4", .doc = "Four whole numbers that are never negative: four bytes of an attribute, read as they are." },
     .{ .name = "texture2d", .detail = "texture2d", .doc = "A picture, read with `sample` or `sample_level`." },
     .{ .name = "texture2d_shadow", .detail = "texture2d_shadow", .doc = "A depth picture, read by comparing with it: `sample_compare`. A shadow map." },
     .{ .name = "texture3d", .detail = "texture3d", .doc = "A volume - slices of a picture - read at a place inside it, from nought to one each way, with `sample` or `sample_level`." },

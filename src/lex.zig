@@ -44,6 +44,17 @@ pub const Kind = enum {
     greater_equal,
     and_and,
     or_or,
+    amp,
+    pipe,
+    caret,
+    tilde,
+    less_less,
+    greater_greater,
+    amp_equal,
+    pipe_equal,
+    caret_equal,
+    less_less_equal,
+    greater_greater_equal,
 
     // Names and literals.
     identifier,
@@ -101,6 +112,17 @@ pub const Kind = enum {
             .greater_equal => "`>=`",
             .and_and => "`&&`",
             .or_or => "`||`",
+            .amp => "`&`",
+            .pipe => "`|`",
+            .caret => "`^`",
+            .tilde => "`~`",
+            .less_less => "`<<`",
+            .greater_greater => "`>>`",
+            .amp_equal => "`&=`",
+            .pipe_equal => "`|=`",
+            .caret_equal => "`^=`",
+            .less_less_equal => "`<<=`",
+            .greater_greater_equal => "`>>=`",
             .identifier => "a name",
             .number => "a number",
             .kw_attribute => "`attribute`",
@@ -135,10 +157,17 @@ pub const Token = struct {
     /// which is what decides whether `3` may be spelled `3` or has to become
     /// `3.0` in the emitted source.
     pub fn isFloatLiteral(self: Token) bool {
+        // Hex is whole, and its digits have an `e` among them.
+        if (std.mem.startsWith(u8, self.bytes, "0x") or std.mem.startsWith(u8, self.bytes, "0X")) return false;
         for (self.bytes) |c| {
             if (c == '.' or c == 'e' or c == 'E') return true;
         }
         return false;
+    }
+
+    /// A whole number written with a `u`.
+    pub fn isUnsignedLiteral(self: Token) bool {
+        return self.bytes.len > 0 and (self.bytes[self.bytes.len - 1] == 'u' or self.bytes[self.bytes.len - 1] == 'U');
     }
 };
 
@@ -234,29 +263,33 @@ pub fn tokenize(
             '.' => one(&parser, .dot),
             '?' => one(&parser, .question),
             '%' => one(&parser, .percent),
+            '~' => one(&parser, .tilde),
+            '^' => pair(&parser, '=', .caret_equal, .caret),
             '+' => pair(&parser, '=', .plus_equal, .plus),
             '-' => pair(&parser, '=', .minus_equal, .minus),
             '*' => pair(&parser, '=', .star_equal, .star),
             '/' => pair(&parser, '=', .slash_equal, .slash),
             '=' => pair(&parser, '=', .equal_equal, .equal),
             '!' => pair(&parser, '=', .bang_equal, .bang),
-            '<' => pair(&parser, '=', .less_equal, .less),
-            '>' => pair(&parser, '=', .greater_equal, .greater),
+            '<' => blk: {
+                parser.advance(1);
+                if (parser.eat('<')) break :blk if (parser.eat('=')) .less_less_equal else .less_less;
+                break :blk if (parser.eat('=')) .less_equal else .less;
+            },
+            '>' => blk: {
+                parser.advance(1);
+                if (parser.eat('>')) break :blk if (parser.eat('=')) .greater_greater_equal else .greater_greater;
+                break :blk if (parser.eat('=')) .greater_equal else .greater;
+            },
             '&' => blk: {
                 parser.advance(1);
-                if (!parser.eat('&')) {
-                    failure.* = .{ .err = error.UnexpectedByte, .offset = start };
-                    return error.UnexpectedByte;
-                }
-                break :blk .and_and;
+                if (parser.eat('&')) break :blk .and_and;
+                break :blk if (parser.eat('=')) .amp_equal else .amp;
             },
             '|' => blk: {
                 parser.advance(1);
-                if (!parser.eat('|')) {
-                    failure.* = .{ .err = error.UnexpectedByte, .offset = start };
-                    return error.UnexpectedByte;
-                }
-                break :blk .or_or;
+                if (parser.eat('|')) break :blk .or_or;
+                break :blk if (parser.eat('=')) .pipe_equal else .pipe;
             },
             else => {
                 failure.* = .{ .err = error.UnexpectedByte, .offset = start };
@@ -304,10 +337,26 @@ fn skipTrivia(parser: *text.Parser, failure: *Failure) Error!void {
     }
 }
 
-/// A number: digits, then at most one point and at most one exponent.
+/// A number: digits, then at most one point and at most one exponent; or
+/// a whole number in hex, `0x` and its digits. A whole number may end in a
+/// `u`, which makes it a `uint`.
 fn takeNumber(parser: *text.Parser, failure: *Failure) Error!void {
     const start: u32 = @intCast(parser.index);
+    if (parser.checkSlice("0x") or parser.checkSlice("0X")) {
+        parser.advance(2);
+        if (parser.takeWhile(std.ascii.isHex).bytes.len == 0) {
+            failure.* = .{ .err = error.MalformedNumber, .offset = start };
+            return error.MalformedNumber;
+        }
+        _ = parser.eatAny("uU");
+        if (parser.check('.') or isAlphaOpt(parser.peek())) {
+            failure.* = .{ .err = error.MalformedNumber, .offset = start };
+            return error.MalformedNumber;
+        }
+        return;
+    }
     _ = parser.takeWhile(isDigit);
+    var whole = true;
 
     if (parser.check('.')) {
         // A point that is not followed by a digit is a field access on a
@@ -315,6 +364,7 @@ fn takeNumber(parser: *text.Parser, failure: *Failure) Error!void {
         if (isDigitOpt(parser.peekAt(1))) {
             parser.advance(1);
             _ = parser.takeWhile(isDigit);
+            whole = false;
         }
     }
 
@@ -328,7 +378,10 @@ fn takeNumber(parser: *text.Parser, failure: *Failure) Error!void {
         }
         _ = parser.takeWhile(isDigit);
         _ = mark;
+        whole = false;
     }
+    // A whole number's `u`.
+    if (whole) _ = parser.eatAny("uU");
 
     // `1.2.3` and `1.0abc` are mistakes worth naming here rather than three
     // tokens later.
@@ -424,7 +477,7 @@ test "a byte that begins nothing is named where it is" {
     var failure: Failure = undefined;
     try testing.expectError(error.UnexpectedByte, tokenize(testing.allocator, "a # b", &failure));
     try testing.expectEqual(@as(u32, 2), failure.offset);
-    try testing.expectError(error.UnexpectedByte, tokenize(testing.allocator, "a & b", &failure));
+    try testing.expectError(error.UnexpectedByte, tokenize(testing.allocator, "a @ b", &failure));
 }
 
 test "a block comment that never ends says so" {

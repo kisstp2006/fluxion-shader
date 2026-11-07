@@ -163,36 +163,45 @@ pub fn emitTarget(gpa: Allocator, request: *target.Request) Error![]u32 {
 /// already refused.
 const OperatorRow = struct {
     int: ?op.Op = null,
+    uint: ?op.Op = null,
     float: ?op.Op = null,
     boolean: ?op.Op = null,
 };
 
 const binary_operators: std.EnumArray(ast.BinaryOp, OperatorRow) = .init(.{
-    .add = .{ .int = .i_add, .float = .f_add },
-    .subtract = .{ .int = .i_sub, .float = .f_sub },
-    .multiply = .{ .int = .i_mul, .float = .f_mul },
-    .divide = .{ .int = .s_div, .float = .f_div },
-    .remainder = .{ .int = .s_rem },
-    .less = .{ .int = .s_less_than, .float = .f_ord_less_than },
-    .less_equal = .{ .int = .s_less_than_equal, .float = .f_ord_less_than_equal },
-    .greater = .{ .int = .s_greater_than, .float = .f_ord_greater_than },
-    .greater_equal = .{ .int = .s_greater_than_equal, .float = .f_ord_greater_than_equal },
+    .add = .{ .int = .i_add, .uint = .i_add, .float = .f_add },
+    .subtract = .{ .int = .i_sub, .uint = .i_sub, .float = .f_sub },
+    .multiply = .{ .int = .i_mul, .uint = .i_mul, .float = .f_mul },
+    .divide = .{ .int = .s_div, .uint = .u_div, .float = .f_div },
+    .remainder = .{ .int = .s_rem, .uint = .u_mod },
+    .less = .{ .int = .s_less_than, .uint = .u_less_than, .float = .f_ord_less_than },
+    .less_equal = .{ .int = .s_less_than_equal, .uint = .u_less_than_equal, .float = .f_ord_less_than_equal },
+    .greater = .{ .int = .s_greater_than, .uint = .u_greater_than, .float = .f_ord_greater_than },
+    .greater_equal = .{ .int = .s_greater_than_equal, .uint = .u_greater_than_equal, .float = .f_ord_greater_than_equal },
     // `!=` is true for a NaN, and `==` is false: the ordered form of one and
     // the unordered form of the other, which is what GLSL's are.
-    .equal = .{ .int = .i_equal, .float = .f_ord_equal, .boolean = .logical_equal },
-    .not_equal = .{ .int = .i_not_equal, .float = .f_unord_not_equal, .boolean = .logical_not_equal },
+    .equal = .{ .int = .i_equal, .uint = .i_equal, .float = .f_ord_equal, .boolean = .logical_equal },
+    .not_equal = .{ .int = .i_not_equal, .uint = .i_not_equal, .float = .f_unord_not_equal, .boolean = .logical_not_equal },
     .logical_and = .{ .boolean = .logical_and },
     .logical_or = .{ .boolean = .logical_or },
+    .bit_and = .{ .int = .bitwise_and, .uint = .bitwise_and },
+    .bit_or = .{ .int = .bitwise_or, .uint = .bitwise_or },
+    .bit_xor = .{ .int = .bitwise_xor, .uint = .bitwise_xor },
+    .shift_left = .{ .int = .shift_left_logical, .uint = .shift_left_logical },
+    // An `int` keeps its sign as it moves right, as GLSL's and HLSL's do.
+    .shift_right = .{ .int = .shift_right_arithmetic, .uint = .shift_right_logical },
 });
 
 const unary_operators: std.EnumArray(ast.UnaryOp, OperatorRow) = .init(.{
-    .negate = .{ .int = .s_negate, .float = .f_negate },
+    .negate = .{ .int = .s_negate, .uint = .s_negate, .float = .f_negate },
     .not = .{ .boolean = .logical_not },
+    .bit_not = .{ .int = .not, .uint = .not },
 });
 
 fn instructionFor(row: OperatorRow, ty: ast.Type) ?op.Op {
-    return switch (ty) {
+    return switch (ty.scalar()) {
         .int => row.int,
+        .uint => row.uint,
         .bool => row.boolean,
         else => row.float,
     };
@@ -211,7 +220,7 @@ const Value = struct {
     ty: ast.Type,
     known: ?Known = null,
 
-    const Known = union(enum) { float: f32, int: i32 };
+    const Known = union(enum) { float: f32, int: i32, uint: u32 };
 };
 
 const Local = struct {
@@ -341,9 +350,10 @@ const Emitter = struct {
             .void => try self.b.intern(.type_void, &.{}),
             .bool => try self.b.intern(.type_bool, &.{}),
             .int => try self.b.intern(.type_int, &.{ 32, 1 }),
+            .uint => try self.b.intern(.type_int, &.{ 32, 0 }),
             .float => try self.b.intern(.type_float, &.{32}),
-            .vec2, .vec3, .vec4 => try self.b.intern(.type_vector, &.{
-                try self.typeId(.float), ty.components(),
+            .vec2, .vec3, .vec4, .ivec2, .ivec3, .ivec4, .uvec2, .uvec3, .uvec4 => try self.b.intern(.type_vector, &.{
+                try self.typeId(ty.scalar()), ty.components(),
             }),
             .mat2, .mat3, .mat4 => try self.b.intern(.type_matrix, &.{
                 try self.typeId(ast.Type.vector(ty.dimension()).?), ty.dimension(),
@@ -401,6 +411,11 @@ const Emitter = struct {
     fn constInt(self: *Emitter, value: i32) Allocator.Error!Value {
         const id = try self.b.intern(.constant, &.{ try self.typeId(.int), @bitCast(value) });
         return .{ .id = id, .ty = .int, .known = .{ .int = value } };
+    }
+
+    fn constUint(self: *Emitter, value: u32) Allocator.Error!Value {
+        const id = try self.b.intern(.constant, &.{ try self.typeId(.uint), value });
+        return .{ .id = id, .ty = .uint, .known = .{ .uint = value } };
     }
 
     fn constBool(self: *Emitter, value: bool) Allocator.Error!Value {
@@ -1061,7 +1076,16 @@ const Emitter = struct {
                 return self.unsupported("a number that is not a float");
             return self.constFloat(value);
         }
-        const value = std.fmt.parseInt(i32, n.bytes, 10) catch
+        // A `u` at the end, and a hex number's bits taken as they are.
+        var digits = n.bytes;
+        if (digits.len > 0 and (digits[digits.len - 1] == 'u' or digits[digits.len - 1] == 'U')) digits = digits[0 .. digits.len - 1];
+        const hex = std.mem.startsWith(u8, digits, "0x") or std.mem.startsWith(u8, digits, "0X");
+        if (n.is_unsigned or hex) {
+            const bits = std.fmt.parseInt(u32, if (hex) digits[2..] else digits, if (hex) 16 else 10) catch
+                return self.unsupported("a whole number that does not fit in 32 bits");
+            return if (n.is_unsigned) self.constUint(bits) else self.constInt(@bitCast(bits));
+        }
+        const value = std.fmt.parseInt(i32, digits, 10) catch
             return self.unsupported("an integer that does not fit in 32 bits");
         return self.constInt(value);
     }
@@ -1117,10 +1141,11 @@ const Emitter = struct {
     /// A component or several, out of a vector: an extract for one and a
     /// shuffle for more. The whole vector in order is the vector.
     fn pick(self: *Emitter, base: Value, components: []const u32) Error!Value {
-        const result_type = ast.Type.vector(@intCast(components.len)).?;
+        const lane = base.ty.scalar();
+        const result_type = ast.Type.vectorOf(lane, @intCast(components.len)).?;
         if (components.len == 1) {
-            const id = try self.b.emitResult(&self.code, .composite_extract, try self.typeId(.float), &.{ base.id, components[0] });
-            return .{ .id = id, .ty = .float };
+            const id = try self.b.emitResult(&self.code, .composite_extract, try self.typeId(lane), &.{ base.id, components[0] });
+            return .{ .id = id, .ty = lane };
         }
         var identity = components.len == base.ty.components();
         for (components, 0..) |component, i| identity = identity and component == i;
@@ -1143,6 +1168,7 @@ const Emitter = struct {
             if (operand.known) |known| switch (known) {
                 .float => |f| return self.constFloat(-f),
                 .int => |i| return self.constInt(-%i),
+                .uint => |bits| return self.constUint(0 -% bits),
             };
             if (operand.ty.isMatrix()) {
                 return self.eachColumn(opcode, operand, null);
@@ -1180,6 +1206,10 @@ const Emitter = struct {
     /// conversion when it is not. This is the one implicit conversion in the
     /// language, and it happens here and nowhere else.
     fn asFloat(self: *Emitter, v: Value) Error!Value {
+        if (v.ty == .uint) {
+            if (v.known) |known| return self.constFloat(@floatFromInt(known.uint));
+            return self.emitValue(.convert_u_to_f, .float, &.{v.id});
+        }
         if (v.ty != .int) return v;
         if (v.known) |known| return self.constFloat(@floatFromInt(known.int));
         const id = try self.b.emitResult(&self.code, .convert_s_to_f, try self.typeId(.float), &.{v.id});
@@ -1191,7 +1221,7 @@ const Emitter = struct {
         if (width == 1) return v;
         const parts = try self.a().alloc(u32, width);
         @memset(parts, v.id);
-        const ty = ast.Type.vector(width).?;
+        const ty = ast.Type.vectorOf(v.ty, width).?;
         const type_id = try self.typeId(ty);
         if (v.known != null) {
             // Every part a constant, so the whole is one.
@@ -1216,8 +1246,17 @@ const Emitter = struct {
                 return self.unsupported("a comparison this type does not have");
             return self.emitValue(opcode, .bool, &.{ lhs.id, rhs.id });
         }
-        if (lhs.ty == .int and rhs.ty == .int) {
-            return self.emitValue(row.int.?, .int, &.{ lhs.id, rhs.id });
+        // Whole numbers among themselves: the same kind, a vector against
+        // one of its scalars spread to its width.
+        if (lhs.ty.isInteger() and rhs.ty.isInteger()) {
+            const opcode = instructionFor(row, lhs.ty) orelse return self.unsupported("an operator that whole numbers do not have");
+            if (lhs.ty == rhs.ty) return self.emitValue(opcode, lhs.ty, &.{ lhs.id, rhs.id });
+            if (rhs.ty.isScalar()) {
+                const spread = try self.splat(rhs, lhs.ty.components());
+                return self.emitValue(opcode, lhs.ty, &.{ lhs.id, spread.id });
+            }
+            const spread = try self.splat(lhs, rhs.ty.components());
+            return self.emitValue(opcode, rhs.ty, &.{ spread.id, rhs.id });
         }
 
         // Anything else is on floats, and a whole number that met one is now
@@ -1321,18 +1360,22 @@ const Emitter = struct {
     fn construct(self: *Emitter, ty: ast.Type, args: []const *ast.Expr) Error!Value {
         if (ty.isScalar()) return self.convert(try self.evaluate(args[0]), ty);
 
-        // A vector: one scalar fills it, or the parts add up to its width.
+        // A vector: one scalar fills it, a vector of another kind as wide is
+        // converted lane by lane, or the parts add up to its width.
         const width = ty.components();
+        const base = ty.scalar();
         if (args.len == 1) {
             const only = try self.evaluate(args[0]);
             if (only.ty == ty) return only;
-            if (only.ty.isScalar()) return self.splat(try self.asFloat(only), width);
+            if (only.ty.isScalar()) return self.splat(try self.convert(only, base), width);
+            if (only.ty.components() == width) return self.convertVector(only, ty);
         }
 
         const parts = try self.a().alloc(Value, args.len);
         var all_known = true;
         for (args, parts) |arg, *part| {
-            part.* = try self.asFloat(try self.evaluate(arg));
+            const given = try self.evaluate(arg);
+            part.* = if (given.ty.isScalar()) try self.convert(given, base) else given;
             all_known = all_known and part.known != null;
         }
         const operands = try self.a().alloc(u32, args.len + 1);
@@ -1352,24 +1395,52 @@ const Emitter = struct {
         if (v.ty == to) return v;
         switch (to) {
             .float => switch (v.ty) {
-                .int => return self.asFloat(v),
+                .int, .uint => return self.asFloat(v),
                 .bool => return self.emitValue(.select, .float, &.{ v.id, (try self.constFloat(1.0)).id, (try self.constFloat(0.0)).id }),
                 else => {},
             },
             .int => switch (v.ty) {
                 .float => return self.emitValue(.convert_f_to_s, .int, &.{v.id}),
+                .uint => {
+                    if (v.known) |known| return self.constInt(@bitCast(known.uint));
+                    return self.emitValue(.bitcast, .int, &.{v.id});
+                },
                 .bool => return self.emitValue(.select, .int, &.{ v.id, (try self.constInt(1)).id, (try self.constInt(0)).id }),
+                else => {},
+            },
+            .uint => switch (v.ty) {
+                .float => return self.emitValue(.convert_f_to_u, .uint, &.{v.id}),
+                .int => {
+                    if (v.known) |known| return self.constUint(@bitCast(known.int));
+                    return self.emitValue(.bitcast, .uint, &.{v.id});
+                },
+                .bool => return self.emitValue(.select, .uint, &.{ v.id, (try self.constUint(1)).id, (try self.constUint(0)).id }),
                 else => {},
             },
             // Anything that is not zero is true, as it is in GLSL.
             .bool => switch (v.ty) {
                 .int => return self.emitValue(.i_not_equal, .bool, &.{ v.id, (try self.constInt(0)).id }),
+                .uint => return self.emitValue(.i_not_equal, .bool, &.{ v.id, (try self.constUint(0)).id }),
                 .float => return self.emitValue(.f_unord_not_equal, .bool, &.{ v.id, (try self.constFloat(0.0)).id }),
                 else => {},
             },
             else => {},
         }
         return self.unsupported("a conversion between these scalars");
+    }
+
+    /// A vector as one of another kind of number, as wide: lane by lane.
+    fn convertVector(self: *Emitter, v: Value, to: ast.Type) Error!Value {
+        const from = v.ty.scalar();
+        const into = to.scalar();
+        if (from == into) return v;
+        const opcode: op.Op = switch (into) {
+            .float => if (from == .uint) .convert_u_to_f else .convert_s_to_f,
+            .int => if (from == .float) .convert_f_to_s else .bitcast,
+            .uint => if (from == .float) .convert_f_to_u else .bitcast,
+            else => return self.unsupported("a vector of that kind"),
+        };
+        return self.emitValue(opcode, to, &.{v.id});
     }
 
     fn builtinCall(self: *Emitter, e: *const ast.Expr, which: ast.Builtin, args: []const *ast.Expr) Error!Value {
