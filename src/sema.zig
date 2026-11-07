@@ -664,7 +664,7 @@ fn isAssignable(self: *Sema, target: *ast.Expr) bool {
     }
     return switch (base.kind.name.binding) {
         .local, .private => true,
-        .position, .target, .varying => true,
+        .position, .target, .varying, .frag_depth => true,
         .attribute => {
             self.diagnostics.report(target.offset, "an attribute is what the vertex buffer said; it cannot be written", .{});
             return false;
@@ -677,7 +677,7 @@ fn isAssignable(self: *Sema, target: *ast.Expr) bool {
             self.diagnostics.report(target.offset, "a constant cannot be written", .{});
             return false;
         },
-        .texture, .vertex_index, .instance_index => {
+        .texture, .vertex_index, .instance_index, .frag_coord, .front_facing => {
             self.diagnostics.report(target.offset, "this cannot be written", .{});
             return false;
         },
@@ -701,8 +701,9 @@ fn returnsEverywhere(statements: []const ast.Stmt) bool {
     return false;
 }
 
-/// Is `what` written anywhere in here?
-fn writesTo(statements: []const ast.Stmt, what: std.meta.Tag(ast.Binding)) bool {
+/// Is `what` written anywhere in here? What an emitter asks of a stage's
+/// body about `frag_depth`, which it then starts from the rasterizer's.
+pub fn writesTo(statements: []const ast.Stmt, what: std.meta.Tag(ast.Binding)) bool {
     for (statements) |stmt| {
         switch (stmt.kind) {
             .assign => |assign| {
@@ -873,6 +874,22 @@ fn nameExpr(self: *Sema, expr: *ast.Expr) Error!ast.Type {
         }
         expr.kind.name.binding = if (text[0] == 'v') .vertex_index else .instance_index;
         return .int;
+    }
+    // The fragment stage's own: what it is drawn at and from, and the
+    // depth it may give instead of the rasterizer's.
+    const fragment_names = [_]struct { []const u8, ast.Binding, ast.Type }{
+        .{ "frag_depth", .frag_depth, .float },
+        .{ "frag_coord", .frag_coord, .vec2 },
+        .{ "front_facing", .front_facing, .bool },
+    };
+    for (fragment_names) |one| {
+        if (!std.mem.eql(u8, text, one[0])) continue;
+        if (self.where != .fragment) {
+            self.diagnostics.report(expr.offset, "`{s}` belongs to the fragment stage", .{text});
+            return .void;
+        }
+        expr.kind.name.binding = one[1];
+        return one[2];
     }
 
     self.diagnostics.report(expr.offset, "`{s}` is not anything this shader declared", .{text});

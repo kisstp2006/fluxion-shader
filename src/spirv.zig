@@ -25,6 +25,9 @@
 //! | `position` | an `Output` `vec4`, `BuiltIn Position` |
 //! | `target` | an `Output` `vec4`, `Location 0` |
 //! | `vertex_index`, `instance_index` | an `Input` `int`, `BuiltIn VertexIndex`, `InstanceIndex` |
+//! | `frag_depth` | an `Output` `float`, `BuiltIn FragDepth`, `DepthReplacing`, set to `FragCoord.z` first |
+//! | `frag_coord` | an `Input` `vec4`, `BuiltIn FragCoord`, its `xy` |
+//! | `front_facing` | an `Input` `bool`, `BuiltIn FrontFacing` |
 //! | `discard` | `OpKill` |
 //!
 //! **Varyings are matched by position.** The vertex module and the fragment
@@ -240,6 +243,9 @@ const Emitter = struct {
     target_var: u32 = 0,
     vertex_index_var: u32 = 0,
     instance_index_var: u32 = 0,
+    frag_coord_var: u32 = 0,
+    front_facing_var: u32 = 0,
+    frag_depth_var: u32 = 0,
     /// The `Input` and `Output` variables the entry point lists.
     interface: Builder.Words = .empty,
 
@@ -315,6 +321,10 @@ const Emitter = struct {
         if (self.stage == .fragment) {
             try self.b.emit(&self.b.execution_modes, .execution_mode, &.{
                 main_id, @backingInt(op.ExecutionMode.origin_upper_left),
+            });
+            // What writes `FragDepth` says so.
+            if (self.frag_depth_var != 0) try self.b.emit(&self.b.execution_modes, .execution_mode, &.{
+                main_id, @backingInt(op.ExecutionMode.depth_replacing),
             });
         }
         if (self.names) try self.b.name(main_id, "main");
@@ -504,6 +514,23 @@ const Emitter = struct {
         }
     }
 
+    /// One of the fragment stage's own - `FragCoord`, `FrontFacing` or
+    /// `FragDepth` - declared the first time it is reached.
+    fn fragmentBuiltin(self: *Emitter, which: op.BuiltIn) Allocator.Error!u32 {
+        const slot, const class, const ty, const label = switch (which) {
+            .frag_coord => .{ &self.frag_coord_var, op.StorageClass.input, ast.Type.vec4, "fluxion_frag_coord" },
+            .front_facing => .{ &self.front_facing_var, op.StorageClass.input, ast.Type.bool, "fluxion_front_facing" },
+            .frag_depth => .{ &self.frag_depth_var, op.StorageClass.output, ast.Type.float, "fluxion_frag_depth" },
+            else => unreachable,
+        };
+        if (slot.* != 0) return slot.*;
+        slot.* = try self.globalVariable(class, try self.typeId(ty));
+        try self.b.decorate(slot.*, .built_in, &.{@backingInt(which)});
+        try self.interface.append(self.a(), slot.*);
+        if (self.names) try self.b.name(slot.*, label);
+        return slot.*;
+    }
+
     /// `vertex_index` or `instance_index`, declared the first time it is read.
     fn builtinInput(self: *Emitter, which: op.BuiltIn) Allocator.Error!u32 {
         const slot = if (which == .vertex_index) &self.vertex_index_var else &self.instance_index_var;
@@ -683,6 +710,13 @@ const Emitter = struct {
         try b.emit(&head, .function, &.{ void_type, id, 0, function_type });
         const entry = b.newId();
 
+        // A depth written on one path and not on another is the
+        // rasterizer's on the other: it starts as `FragCoord.z`.
+        if (self.stage == .fragment and sema.writesTo(stage_body, .frag_depth)) {
+            const coord = try self.load(try self.fragmentBuiltin(.frag_coord), .vec4);
+            const z = try b.emitResult(&self.code, .composite_extract, try self.typeId(.float), &.{ coord.id, 2 });
+            try b.emit(&self.code, .store, &.{ try self.fragmentBuiltin(.frag_depth), z });
+        }
         try self.scoped(stage_body);
         if (!self.terminated) try b.emit(&self.code, .@"return", &.{});
         try self.finishFunction(head.items, entry);
@@ -902,6 +936,7 @@ const Emitter = struct {
                     .private => |i| return .{ .variable = try self.privateVariable(i), .ty = self.program.privates[i].ty },
                     .position => return .{ .variable = self.position_var, .ty = .vec4 },
                     .target => return .{ .variable = self.target_var, .ty = .vec4 },
+                    .frag_depth => return .{ .variable = try self.fragmentBuiltin(.frag_depth), .ty = .float },
                     else => return self.unsupported("a write to something that cannot be written"),
                 }
             },
@@ -1050,6 +1085,13 @@ const Emitter = struct {
             .target => return self.load(self.target_var, .vec4),
             .vertex_index => return self.load(try self.builtinInput(.vertex_index), .int),
             .instance_index => return self.load(try self.builtinInput(.instance_index), .int),
+            .frag_depth => return self.load(try self.fragmentBuiltin(.frag_depth), .float),
+            .front_facing => return self.load(try self.fragmentBuiltin(.front_facing), .bool),
+            .frag_coord => {
+                const coord = try self.load(try self.fragmentBuiltin(.frag_coord), .vec4);
+                const id = try self.b.emitResult(&self.code, .vector_shuffle, try self.typeId(.vec2), &.{ coord.id, coord.id, 0, 1 });
+                return .{ .id = id, .ty = .vec2 };
+            },
             .texture => |i| return self.load(self.texture_vars[i], program.textures[i].ty),
             .uniform_field => |where| {
                 const field = program.blocks[where.block].fields[where.field];

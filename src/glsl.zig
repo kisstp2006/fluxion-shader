@@ -24,6 +24,9 @@
 //! | `position` | `gl_Position` |
 //! | `target` | an `out vec4` of the emitter's own |
 //! | `vertex_index`, `instance_index` | `gl_VertexID`, `gl_InstanceID` |
+//! | `frag_depth` | `gl_FragDepth`, set to `gl_FragCoord.z` first |
+//! | `frag_coord` | `gl_FragCoord.xy` |
+//! | `front_facing` | `gl_FrontFacing` |
 //! | `sample(t, uv)` | `texture(t, uv)` |
 //! | `sample_level(t, uv, lod)` | `textureLod(t, uv, lod)` |
 //! | `sample_bias(t, uv, bias)` | `texture(t, uv, bias)` |
@@ -188,6 +191,9 @@ pub fn emitDialect(
 
     try w.writeAll("void main() {\n");
     const stage_body = if (stage == .vertex) program.vertex.?.body else program.fragment.?.body;
+    // A depth written on one path and not on another is the rasterizer's
+    // on the other, as it is on every target: GLSL leaves it undefined.
+    if (stage == .fragment and sema.writesTo(stage_body, .frag_depth)) try w.writeAll("    gl_FragDepth = gl_FragCoord.z;\n");
     try body(&e, stage_body);
     try w.writeAll("}\n");
 }
@@ -376,6 +382,9 @@ fn name(self: *Emitter, named: ast.Expr.Name) Emitter.Error!void {
         .target => try self.w.writeAll(target_name),
         .vertex_index => try self.w.writeAll("gl_VertexID"),
         .instance_index => try self.w.writeAll("gl_InstanceID"),
+        .frag_depth => try self.w.writeAll("gl_FragDepth"),
+        .frag_coord => try self.w.writeAll("gl_FragCoord.xy"),
+        .front_facing => try self.w.writeAll("gl_FrontFacing"),
         else => try self.w.writeAll(named.text),
     }
 }

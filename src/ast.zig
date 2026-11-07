@@ -234,6 +234,14 @@ pub const Binding = union(enum) {
     /// `vertex_index` and `instance_index`.
     vertex_index,
     instance_index,
+    /// `frag_depth`: the fragment's depth, written over the one the
+    /// rasterizer gave it, which is what it holds until it is.
+    frag_depth,
+    /// `frag_coord`: where the fragment is on what is drawn into, in pixels,
+    /// its centre on a half; read only.
+    frag_coord,
+    /// `front_facing`: whether the triangle shows its front; read only.
+    front_facing,
 };
 
 /// What a call turned out to be.

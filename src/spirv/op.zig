@@ -188,7 +188,7 @@ pub const Capability = enum(u32) { shader = 1 };
 pub const AddressingModel = enum(u32) { logical = 0 };
 pub const MemoryModel = enum(u32) { glsl450 = 1 };
 pub const ExecutionModel = enum(u32) { vertex = 0, fragment = 4 };
-pub const ExecutionMode = enum(u32) { origin_upper_left = 7 };
+pub const ExecutionMode = enum(u32) { origin_upper_left = 7, depth_replacing = 12 };
 
 pub const StorageClass = enum(u32) {
     uniform_constant = 0,
@@ -214,6 +214,9 @@ pub const Decoration = enum(u32) {
 
 pub const BuiltIn = enum(u32) {
     position = 0,
+    frag_coord = 15,
+    front_facing = 17,
+    frag_depth = 22,
     vertex_index = 42,
     instance_index = 43,
 };

@@ -16,6 +16,9 @@
 //! | `position` | that struct's `SV_POSITION` member |
 //! | `target` | the value the fragment stage returns, `SV_TARGET` |
 //! | `vertex_index` | `SV_VertexID` |
+//! | `frag_depth` | an `SV_DEPTH` member of what the fragment stage returns, the `SV_POSITION`'s `z` first |
+//! | `frag_coord` | the `SV_POSITION` member's `xy`, as the fragment stage gets it |
+//! | `front_facing` | a `bool` parameter of the fragment stage, `SV_IsFrontFace` |
 //! | `sample(t, uv)` | `t.Sample(t_sampler, uv)` |
 //! | `sample_level(t, uv, lod)` | `t.SampleLevel(t_sampler, uv, lod)` |
 //! | `sample_bias(t, uv, bias)` | `t.SampleBias(t_sampler, uv, bias)` |
@@ -52,6 +55,9 @@ pub const position_member = "fluxion_position";
 pub const target_value = "fluxion_target";
 pub const vertex_index_member = "fluxion_vertex_index";
 pub const instance_index_member = "fluxion_instance_index";
+pub const depth_value = "fluxion_depth";
+pub const front_facing_value = "fluxion_front_facing";
+pub const fragment_output_struct = "FluxionFragmentOutput";
 
 const Emitter = struct {
     program: *const ast.Program,
@@ -151,18 +157,36 @@ pub fn emit(
         }
     }
 
+    const fragment_body = if (program.fragment) |f| f.body else &.{};
+    const gives_depth = stage == .fragment and sema.writesTo(fragment_body, .frag_depth);
+    // `SV_IsFrontFace` comes in beside the varyings, where it is read.
+    const facing: []const u8 = if (stage == .fragment and uses(fragment_body, .front_facing)) ", bool " ++ front_facing_value ++ " : SV_IsFrontFace" else "";
     if (stage == .vertex) {
         try w.print("{s} main({s} {s}) {{\n", .{ varyings_struct, input_struct, input_value });
         try w.print("    {s} {s};\n", .{ varyings_struct, output_value });
         try body(&e, program.vertex.?.body);
         try w.print("    return {s};\n}}\n", .{output_value});
+    } else if (gives_depth) {
+        // A depth of its own, and the colour where there is one, returned
+        // together; the depth the rasterizer's until the stage says.
+        try w.print("struct {s} {{\n", .{fragment_output_struct});
+        if (!program.depth_only) try w.print("    float4 {s} : SV_TARGET;\n", .{target_value});
+        try w.print("    float {s} : SV_DEPTH;\n}};\n\n", .{depth_value});
+        try w.print("{s} main({s} {s}{s}) {{\n", .{ fragment_output_struct, varyings_struct, input_value, facing });
+        if (!program.depth_only) try w.print("    float4 {s};\n", .{target_value});
+        try w.print("    float {s} = {s}.{s}.z;\n", .{ depth_value, input_value, position_member });
+        try body(&e, fragment_body);
+        try w.print("    {s} {s};\n", .{ fragment_output_struct, output_value });
+        if (!program.depth_only) try w.print("    {s}.{s} = {s};\n", .{ output_value, target_value, target_value });
+        try w.print("    {s}.{s} = {s};\n", .{ output_value, depth_value, depth_value });
+        try w.print("    return {s};\n}}\n", .{output_value});
     } else if (program.depth_only) {
         // No colour: depth alone, and what the stage discards.
-        try w.print("void main({s} {s}) {{\n", .{ varyings_struct, input_value });
+        try w.print("void main({s} {s}{s}) {{\n", .{ varyings_struct, input_value, facing });
         try body(&e, program.fragment.?.body);
         try w.writeAll("}\n");
     } else {
-        try w.print("float4 main({s} {s}) : SV_TARGET {{\n", .{ varyings_struct, input_value });
+        try w.print("float4 main({s} {s}{s}) : SV_TARGET {{\n", .{ varyings_struct, input_value, facing });
         try w.print("    float4 {s};\n", .{target_value});
         try body(&e, program.fragment.?.body);
         try w.print("    return {s};\n}}\n", .{target_value});
@@ -426,6 +450,9 @@ fn name(self: *Emitter, named: ast.Expr.Name) Emitter.Error!void {
         // `SV_VertexID` arrives unsigned, and this language's is an `int`.
         .vertex_index => try self.w.print("((int){s}.{s})", .{ input_value, vertex_index_member }),
         .instance_index => try self.w.print("((int){s}.{s})", .{ input_value, instance_index_member }),
+        .frag_depth => try self.w.writeAll(depth_value),
+        .frag_coord => try self.w.print("{s}.{s}.xy", .{ input_value, position_member }),
+        .front_facing => try self.w.writeAll(front_facing_value),
         else => try self.w.writeAll(named.text),
     }
 }

@@ -821,6 +821,92 @@ test "a stage that draws nothing says so" {
     try expectRefused("vertex { position = vec4(1.0); }", "no fragment stage");
 }
 
+test "the fragment stage gives its own depth, from where it is and which side it shows" {
+    const source =
+        \\attribute vec3 spot : 0;
+        \\varying vec2 uv;
+        \\vertex { uv = spot.xy; position = vec4(spot, 1.0); }
+        \\fragment {
+        \\    vec2 pixel = frag_coord / 64.0;
+        \\    if (front_facing) {
+        \\        frag_depth = 0.25 + pixel.x * 0.0;
+        \\    }
+        \\    target = vec4(uv, pixel);
+        \\}
+    ;
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = shader.compile(testing.allocator, source, &log.writer) catch |err| {
+        std.debug.print("\n{s}\n", .{log.written()});
+        return err;
+    };
+    defer module.deinit();
+    // The rasterizer's depth first, so a path that writes none keeps it.
+    for ([_][]const u8{ module.glsl.fragment, module.glsl_es.fragment }) |text| {
+        try expectContains(text, "gl_FragDepth = gl_FragCoord.z;");
+        try expectContains(text, "gl_FragDepth = ");
+        try expectContains(text, "gl_FragCoord.xy");
+        try expectContains(text, "gl_FrontFacing");
+    }
+    try expectContains(module.hlsl.fragment, "SV_DEPTH");
+    try expectContains(module.hlsl.fragment, "SV_TARGET");
+    try expectContains(module.hlsl.fragment, "bool fluxion_front_facing : SV_IsFrontFace");
+    try expectContains(module.hlsl.fragment, "float fluxion_depth = fluxion_in.fluxion_position.z;");
+    try expectContains(module.hlsl.fragment, "fluxion_in.fluxion_position.xy");
+    // A vertex stage has none of the three.
+    try testing.expect(std.mem.find(u8, module.glsl.vertex, "gl_FragDepth") == null);
+    try toolchain.checkShader(testing.allocator, "a depth of the fragment's own", source, true, .{});
+
+    // Depth alone, as a picture of depths is copied: nothing but the depth.
+    const copy =
+        \\attribute vec2 corner : 0;
+        \\varying vec2 uv;
+        \\texture2d depths : 0;
+        \\vertex { uv = corner; position = vec4(corner * 2.0 - 1.0, 0.0, 1.0); }
+        \\fragment { frag_depth = sample_level(depths, uv, 0.0).r; }
+    ;
+    log.clearRetainingCapacity();
+    var only = shader.compileWith(testing.allocator, copy, &log.writer, .{ .depth_only = true }) catch |err| {
+        std.debug.print("\n{s}\n", .{log.written()});
+        return err;
+    };
+    defer only.deinit();
+    try expectContains(only.hlsl.fragment, "float fluxion_depth : SV_DEPTH;");
+    try testing.expect(std.mem.find(u8, only.hlsl.fragment, "SV_TARGET") == null);
+    try testing.expect(std.mem.find(u8, only.glsl.fragment, "out vec4") == null);
+    try toolchain.checkShaderWith(testing.allocator, "a depth copied from a picture", copy, true, .{}, .{ .depth_only = true });
+}
+
+test "the fragment stage's own are its alone, and only its depth is written" {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\vertex { frag_depth = 0.5; position = vec4(1.0); }
+        \\fragment { target = vec4(1.0); }
+    , &log.writer));
+    try expectContains(log.written(), "`frag_depth` belongs to the fragment stage");
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\vertex { position = vec4(1.0); }
+        \\fragment { frag_coord = vec2(0.0); target = vec4(1.0); }
+    , &log.writer));
+    try expectContains(log.written(), "cannot be written");
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\vertex { position = vec4(1.0); }
+        \\fragment { if (front_facing == 1.0) { discard; } target = vec4(1.0); }
+    , &log.writer));
+    // A shader's own `frag_depth` is its own, and the stage's is untouched.
+    log.clearRetainingCapacity();
+    var own = try shader.compile(testing.allocator,
+        \\vertex { position = vec4(1.0); }
+        \\fragment { float frag_depth = 0.5; target = vec4(frag_depth); }
+    , &log.writer);
+    defer own.deinit();
+    try testing.expect(std.mem.find(u8, own.glsl.fragment, "gl_FragDepth") == null);
+    try testing.expect(std.mem.find(u8, own.hlsl.fragment, "SV_DEPTH") == null);
+}
+
 test "a depth-only shader gives no colour, in any language, and still discards" {
     const source =
         \\attribute vec3 spot : 0;
