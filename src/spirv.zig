@@ -358,7 +358,7 @@ const Emitter = struct {
             .mat2, .mat3, .mat4 => try self.b.intern(.type_matrix, &.{
                 try self.typeId(ast.Type.vector(ty.dimension()).?), ty.dimension(),
             }),
-            .texture2d, .texture2d_shadow, .texture3d, .texture2d_array => blk: {
+            .texture2d, .texture2d_shadow, .texture3d, .texture2d_array, .texture_cube => blk: {
                 // A 2D float image - or a volume - that is sampled, unknown
                 // format, and the combination of it with a sampler: what
                 // `sample` takes.
@@ -375,7 +375,11 @@ const Emitter = struct {
     fn imageType(self: *Emitter, ty: ast.Type) Allocator.Error!u32 {
         return self.b.intern(.type_image, &.{
             try self.typeId(.float),
-            @backingInt(if (ty == .texture3d) op.Dim.@"3d" else op.Dim.@"2d"),
+            @backingInt(switch (ty) {
+                .texture3d => op.Dim.@"3d",
+                .texture_cube => op.Dim.cube,
+                else => op.Dim.@"2d",
+            }),
             @intFromBool(ty == .texture2d_shadow), // a depth image
             @intFromBool(ty == .texture2d_array),
             0, // not multisampled

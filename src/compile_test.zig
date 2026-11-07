@@ -821,6 +821,54 @@ test "a stage that draws nothing says so" {
     try expectRefused("vertex { position = vec4(1.0); }", "no fragment stage");
 }
 
+test "a cube is read by a direction, at a level or moved by a bias, and its face's size is known" {
+    const source =
+        \\attribute vec3 spot : 0;
+        \\varying vec3 normal;
+        \\texture_cube sky : 0;
+        \\vertex {
+        \\    normal = spot;
+        \\    position = vec4(spot, 1.0) + sample_level(sky, spot, 0.0) * 0.0;
+        \\}
+        \\fragment {
+        \\    ivec2 face = texture_size(sky, 0);
+        \\    vec4 near = sample(sky, normal);
+        \\    vec4 blurred = sample_level(sky, normal, 4.0);
+        \\    vec4 sharp = sample_bias(sky, normal, -1.0);
+        \\    target = near + blurred + sharp + vec4(float(face.x));
+        \\}
+    ;
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = shader.compile(testing.allocator, source, &log.writer) catch |err| {
+        std.debug.print("\n{s}\n", .{log.written()});
+        return err;
+    };
+    defer module.deinit();
+    try expectContains(module.glsl.fragment, "uniform highp samplerCube sky;");
+    try expectContains(module.glsl_es.fragment, "uniform highp samplerCube sky;");
+    try expectContains(module.hlsl.fragment, "TextureCube sky : register(t0);");
+    try expectContains(module.hlsl.fragment, "sky.Sample(sky_sampler, ");
+    try toolchain.checkShader(testing.allocator, "a cube read by a direction", source, true, .{});
+
+    // A cube has no texel at a place, and is read by three numbers.
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\texture_cube sky : 0;
+        \\vertex { position = vec4(1.0); }
+        \\fragment { target = texel_fetch(sky, ivec2(0), 0); }
+    , &log.writer));
+    try expectContains(log.written(), "read by a direction");
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\texture_cube sky : 0;
+        \\varying vec2 uv;
+        \\vertex { uv = vec2(0.0); position = vec4(1.0); }
+        \\fragment { target = sample(sky, uv); }
+    , &log.writer));
+    try expectContains(log.written(), "a vec3 was wanted");
+}
+
 test "a texel is read where it is and a level's size is known, on every kind of texture" {
     const source =
         \\attribute vec2 corner : 0;

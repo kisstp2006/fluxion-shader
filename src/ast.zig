@@ -55,6 +55,9 @@ pub const Type = enum {
     /// Layers of a picture, all of one size, read at a place on a picture and
     /// which layer: `vec3(uv, layer)`, between layers never.
     texture2d_array,
+    /// Six square pictures, the faces of a cube, read by a direction from
+    /// its middle: a sky, a reflection, a light all round.
+    texture_cube,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -83,6 +86,7 @@ pub const Type = enum {
             .texture2d_shadow => "sampler2DShadow",
             .texture3d => "sampler3D",
             .texture2d_array => "sampler2DArray",
+            .texture_cube => "samplerCube",
         };
     }
 
@@ -108,6 +112,7 @@ pub const Type = enum {
             .texture2d, .texture2d_shadow => "Texture2D",
             .texture3d => "Texture3D",
             .texture2d_array => "Texture2DArray",
+            .texture_cube => "TextureCube",
         };
     }
 
@@ -173,13 +178,13 @@ pub const Type = enum {
 
     /// Any kind of texture: a name for one, never a value.
     pub fn isTexture(self: Type) bool {
-        return self == .texture2d or self == .texture2d_shadow or self == .texture3d or self == .texture2d_array;
+        return self == .texture2d or self == .texture2d_shadow or self == .texture3d or self == .texture2d_array or self == .texture_cube;
     }
 
-    /// What a texture is read at: a place on a picture, in a volume, or on one of
-    /// a picture's layers.
+    /// What a texture is read at: a place on a picture, in a volume, on one of
+    /// a picture's layers, or a direction from a cube's middle.
     pub fn coordinate(self: Type) Type {
-        return if (self == .texture3d or self == .texture2d_array) .vec3 else .vec2;
+        return if (self == .texture3d or self == .texture2d_array or self == .texture_cube) .vec3 else .vec2;
     }
 
     pub fn isVector(self: Type) bool {

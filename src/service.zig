@@ -118,6 +118,7 @@ pub const type_docs = [_]Word{
     .{ .name = "uvec3", .detail = "uvec3", .doc = "Three whole numbers that are never negative." },
     .{ .name = "uvec4", .detail = "uvec4", .doc = "Four whole numbers that are never negative: four bytes of an attribute, read as they are." },
     .{ .name = "texture2d", .detail = "texture2d", .doc = "A picture, read with `sample` or `sample_level`." },
+    .{ .name = "texture_cube", .detail = "texture_cube", .doc = "Six square pictures, a cube's faces, read by a direction from its middle with `sample`: a sky, a reflection." },
     .{ .name = "texture2d_shadow", .detail = "texture2d_shadow", .doc = "A depth picture, read by comparing with it: `sample_compare`. A shadow map." },
     .{ .name = "texture3d", .detail = "texture3d", .doc = "A volume - slices of a picture - read at a place inside it, from nought to one each way, with `sample` or `sample_level`." },
     .{ .name = "texture2d_array", .detail = "texture2d_array", .doc = "Layers of a picture, all of one size, read at a place on a picture and which layer, a `vec3`, with `sample`, `sample_level` or `sample_bias`." },
@@ -326,7 +327,7 @@ fn declarations(arena: Allocator, source: []const u8, lexemes: []const Lexeme) A
         if (in_uniform) {
             decl.kind = .field;
             decl.scope = whole;
-        } else if ((std.mem.eql(u8, word, "texture2d") or std.mem.eql(u8, word, "texture2d_shadow") or std.mem.eql(u8, word, "texture3d") or std.mem.eql(u8, word, "texture2d_array")) and depth == 0) {
+        } else if ((std.mem.eql(u8, word, "texture2d") or std.mem.eql(u8, word, "texture2d_shadow") or std.mem.eql(u8, word, "texture3d") or std.mem.eql(u8, word, "texture2d_array") or std.mem.eql(u8, word, "texture_cube")) and depth == 0) {
             decl.kind = .texture;
         } else if (depth == 0 and !in_params and std.mem.eql(u8, after_text, "(")) {
             decl.kind = .function;

@@ -240,7 +240,7 @@ pub const BuiltIn = enum(u32) {
     instance_index = 43,
 };
 
-pub const Dim = enum(u32) { @"2d" = 1, @"3d" = 2 };
+pub const Dim = enum(u32) { @"2d" = 1, @"3d" = 2, cube = 3 };
 pub const ImageFormat = enum(u32) { unknown = 0 };
 
 /// `ImageOperands`, the mask that follows the coordinate of a sample.

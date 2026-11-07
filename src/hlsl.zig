@@ -122,7 +122,7 @@ pub fn emit(
     if (usesBuiltin(program, .texture_size)) {
         for (program.textures) |t| {
             switch (t.ty) {
-                .texture2d, .texture2d_shadow => try w.print(
+                .texture2d, .texture2d_shadow, .texture_cube => try w.print(
                     "int2 fluxion_size_{0s}(int level) {{ uint w, h, levels; {0s}.GetDimensions((uint)level, w, h, levels); return int2(w, h); }}\n",
                     .{t.name},
                 ),

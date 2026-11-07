@@ -1054,7 +1054,7 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture2d, and a texture2d_shadow is read with `sample_compare`", .{builtin});
                 return .void;
             }
-            if (types[0] != .texture2d and types[0] != .texture3d and types[0] != .texture2d_array) {
+            if (types[0] != .texture2d and types[0] != .texture3d and types[0] != .texture2d_array and types[0] != .texture_cube) {
                 self.diagnostics.report(args[0].offset, "`{t}` reads a texture, and this is {s}", .{ builtin, types[0].glsl() });
                 return .void;
             }
@@ -1083,8 +1083,12 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
                 return .void;
             }
             // A place on a picture is two whole numbers, in a volume or on a
-            // layer three.
-            const place: ast.Type = if (t.coordinate() == .vec3) .ivec3 else .ivec2;
+            // layer three; a cube's face is a square.
+            if (t == .texture_cube and found.typing == .texel_fetch) {
+                self.diagnostics.report(args[0].offset, "a texture_cube is read by a direction, with `sample`; it has no texel at a place", .{});
+                return .void;
+            }
+            const place: ast.Type = if (t == .texture_cube) .ivec2 else if (t.coordinate() == .vec3) .ivec3 else .ivec2;
             if (found.typing == .texel_fetch) {
                 if (!self.coerce(args[1], place, types[1], "the texel's place")) return .void;
                 if (!self.coerce(args[2], .int, types[2], "the level")) return .void;
