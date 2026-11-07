@@ -59,6 +59,8 @@ pub const builtin_docs = [_]struct { name: []const u8, params: []const u8, doc: 
     .{ .name = "sample_level", .params = "texture, uv, level", .doc = "The texture's colour at `uv` - a vec3 inside a texture3d - from one level of its mipmaps, 0 the largest: a vec4. Needs no derivative, so it reads the same in any stage, loop or branch." },
     .{ .name = "sample_bias", .params = "texture, uv, bias", .doc = "The texture's colour at `uv`, filtered, from a level of its mipmaps `bias` finer (below nought) or coarser than the one it would be read from: a vec4. Only in the fragment stage." },
     .{ .name = "sample_compare", .params = "shadow, uv, depth", .doc = "How much of a texture2d_shadow around `uv` is farther than `depth`, nought to one: a shadow map's answer to whether a point is lit, filtered across neighbouring texels where the sampler is linear." },
+    .{ .name = "texel_fetch", .params = "texture, at, level", .doc = "One texel, by its place in whole numbers and its level: no filter, no edge rule, what is there." },
+    .{ .name = "texture_size", .params = "texture, level", .doc = "How many texels across a level is, in whole numbers; an ivec3 for a volume or layers." },
     .{ .name = "abs", .params = "x", .doc = "`x` without its sign, each component." },
     .{ .name = "floor", .params = "x", .doc = "The whole number at or below `x`, each component." },
     .{ .name = "ceil", .params = "x", .doc = "The whole number at or above `x`, each component." },

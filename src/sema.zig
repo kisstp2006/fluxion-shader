@@ -1072,6 +1072,27 @@ fn builtinCall(self: *Sema, expr: *ast.Expr, found: *const builtins.Row) Error!a
             if (!self.coerce(args[2], .float, types[2], "the depth")) return .void;
             return .float;
         },
+        .texel_fetch, .texture_size => {
+            const t = types[0];
+            if (t == .texture2d_shadow) {
+                self.diagnostics.report(args[0].offset, "`{t}` reads a texture2d, and a texture2d_shadow is read with `sample_compare`", .{builtin});
+                return .void;
+            }
+            if (!t.isTexture()) {
+                self.diagnostics.report(args[0].offset, "`{t}` reads a texture, and this is {s}", .{ builtin, t.glsl() });
+                return .void;
+            }
+            // A place on a picture is two whole numbers, in a volume or on a
+            // layer three.
+            const place: ast.Type = if (t.coordinate() == .vec3) .ivec3 else .ivec2;
+            if (found.typing == .texel_fetch) {
+                if (!self.coerce(args[1], place, types[1], "the texel's place")) return .void;
+                if (!self.coerce(args[2], .int, types[2], "the level")) return .void;
+                return .vec4;
+            }
+            if (!self.coerce(args[1], .int, types[1], "the level")) return .void;
+            return place;
+        },
         .matrix => {
             if (!types[0].isMatrix()) {
                 self.diagnostics.report(args[0].offset, "`{t}` takes a matrix, and this is {s}", .{ builtin, types[0].glsl() });

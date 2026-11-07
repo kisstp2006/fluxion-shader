@@ -821,6 +821,60 @@ test "a stage that draws nothing says so" {
     try expectRefused("vertex { position = vec4(1.0); }", "no fragment stage");
 }
 
+test "a texel is read where it is and a level's size is known, on every kind of texture" {
+    const source =
+        \\attribute vec2 corner : 0;
+        \\varying vec2 uv;
+        \\texture2d picture : 0;
+        \\texture3d volume : 1;
+        \\texture2d_array layers : 2;
+        \\vertex {
+        \\    ivec2 across = texture_size(picture, 0);
+        \\    uv = corner * vec2(across);
+        \\    position = vec4(corner, 0.0, 1.0) + texel_fetch(picture, ivec2(0), 0) * 0.0;
+        \\}
+        \\fragment {
+        \\    ivec2 at = ivec2(frag_coord);
+        \\    ivec3 deep = texture_size(volume, 1);
+        \\    ivec3 stack = texture_size(layers, 0);
+        \\    vec4 a = texel_fetch(picture, at, 0);
+        \\    vec4 b = texel_fetch(volume, ivec3(at, deep.z - 1), 1);
+        \\    vec4 c = texel_fetch(layers, ivec3(at, stack.z - 1), 0);
+        \\    target = a + b + c + vec4(uv, 0.0, 0.0);
+        \\}
+    ;
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = shader.compile(testing.allocator, source, &log.writer) catch |err| {
+        std.debug.print("\n{s}\n", .{log.written()});
+        return err;
+    };
+    defer module.deinit();
+    try expectContains(module.glsl.fragment, "texelFetch(picture, at, 0)");
+    try expectContains(module.glsl.fragment, "textureSize(volume, 1)");
+    try expectContains(module.hlsl.fragment, "picture.Load(fluxion_texel(at, 0))");
+    try expectContains(module.hlsl.fragment, "fluxion_size_layers(0)");
+    try expectContains(module.hlsl.fragment, "layers.GetDimensions((uint)level, w, h, d, levels)");
+    try toolchain.checkShader(testing.allocator, "texels fetched and sizes read", source, true, .{});
+
+    // A shadow map is compared with, not read.
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\texture2d_shadow shade : 0;
+        \\vertex { position = vec4(1.0); }
+        \\fragment { target = texel_fetch(shade, ivec2(0), 0); }
+    , &log.writer));
+    try expectContains(log.written(), "read with `sample_compare`");
+    // Its place is in whole numbers.
+    log.clearRetainingCapacity();
+    try testing.expectError(error.CompileFailed, shader.compile(testing.allocator,
+        \\texture2d picture : 0;
+        \\vertex { position = vec4(1.0); }
+        \\fragment { target = texel_fetch(picture, vec2(0.5), 0); }
+    , &log.writer));
+    try expectContains(log.written(), "the texel's place is vec2, and a ivec2 was wanted");
+}
+
 test "whole numbers count, shift and mask, and are converted only when asked" {
     const source =
         \\attribute vec3 spot : 0;

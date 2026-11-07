@@ -361,22 +361,27 @@ const Emitter = struct {
             .texture2d, .texture2d_shadow, .texture3d, .texture2d_array => blk: {
                 // A 2D float image - or a volume - that is sampled, unknown
                 // format, and the combination of it with a sampler: what
-                // `sample` takes. A shadow texture is a depth image, which is
-                // what a comparing read wants.
-                const image = try self.b.intern(.type_image, &.{
-                    try self.typeId(.float),
-                    @backingInt(if (ty == .texture3d) op.Dim.@"3d" else op.Dim.@"2d"),
-                    @intFromBool(ty == .texture2d_shadow), // a depth image
-                    @intFromBool(ty == .texture2d_array),
-                    0, // not multisampled
-                    1, // used with a sampler
-                    @backingInt(op.ImageFormat.unknown),
-                });
-                break :blk try self.b.intern(.type_sampled_image, &.{image});
+                // `sample` takes.
+                break :blk try self.b.intern(.type_sampled_image, &.{try self.imageType(ty)});
             },
         };
         slot.* = id;
         return id;
+    }
+
+    /// The image a texture's combined image and sampler holds: a 2D float
+    /// image - or a volume - that is sampled, of unknown format. A shadow
+    /// texture's is a depth image, which is what a comparing read wants.
+    fn imageType(self: *Emitter, ty: ast.Type) Allocator.Error!u32 {
+        return self.b.intern(.type_image, &.{
+            try self.typeId(.float),
+            @backingInt(if (ty == .texture3d) op.Dim.@"3d" else op.Dim.@"2d"),
+            @intFromBool(ty == .texture2d_shadow), // a depth image
+            @intFromBool(ty == .texture2d_array),
+            0, // not multisampled
+            1, // used with a sampler
+            @backingInt(op.ImageFormat.unknown),
+        });
     }
 
     /// A field's type: its own, or an array of it, each element a register
@@ -1453,6 +1458,8 @@ const Emitter = struct {
                 .sample_level => return self.sampleLevel(args),
                 .sample_bias => return self.sampleBias(args),
                 .sample_compare => return self.sampleCompare(args),
+                .texel_fetch => return self.texelFetch(args),
+                .texture_size => return self.textureSize(e.ty, args),
                 .mod, .dot => {},
             },
             else => {},
@@ -1490,7 +1497,7 @@ const Emitter = struct {
                 return self.emitValue(opcode, e.ty, operands.items);
             },
             .recipe => |recipe| switch (recipe) {
-                .sample, .sample_level, .sample_bias, .sample_compare => unreachable,
+                .sample, .sample_level, .sample_bias, .sample_compare, .texel_fetch, .texture_size => unreachable,
                 // GLSL's `mod`, which is `x - y * floor(x / y)`.
                 .mod => {
                     const quotient = try self.emitValue(.f_div, e.ty, &.{ values[0].id, values[1].id });
@@ -1554,6 +1561,30 @@ const Emitter = struct {
 
     /// `sample_compare(t, uv, depth)`: the depth image compared with `depth`
     /// at level zero, as the other targets read it.
+    /// The image out of a texture's combined image and sampler: what a
+    /// fetch and a size query take.
+    fn imageOf(self: *Emitter, texture: *const ast.Expr) Error!u32 {
+        const combined = try self.evaluate(texture);
+        return self.b.emitResult(&self.code, .image, try self.imageType(texture.ty), &.{combined.id});
+    }
+
+    /// `texel_fetch(t, at, lod)`: `OpImageFetch` at a level, no sampler.
+    fn texelFetch(self: *Emitter, args: []const *ast.Expr) Error!Value {
+        const image = try self.imageOf(args[0]);
+        const at = try self.evaluate(args[1]);
+        const level = try self.evaluate(args[2]);
+        return self.emitValue(.image_fetch, .vec4, &.{ image, at.id, op.image_operand_lod, level.id });
+    }
+
+    /// `texture_size(t, lod)`: `OpImageQuerySizeLod`, which `ImageQuery`
+    /// allows.
+    fn textureSize(self: *Emitter, ty: ast.Type, args: []const *ast.Expr) Error!Value {
+        self.b.image_query = true;
+        const image = try self.imageOf(args[0]);
+        const level = try self.evaluate(args[1]);
+        return self.emitValue(.image_query_size_lod, ty, &.{ image, level.id });
+    }
+
     fn sampleCompare(self: *Emitter, args: []const *ast.Expr) Error!Value {
         const image = try self.evaluate(args[0]);
         const coordinate = try self.evaluate(args[1]);

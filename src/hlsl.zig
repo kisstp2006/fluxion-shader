@@ -26,6 +26,8 @@
 //! | `texture3d v` | a `Texture3D` and a `SamplerState` |
 //! | `texture2d_array l` | a `Texture2DArray` and a `SamplerState` |
 //! | `sample_compare(s, uv, depth)` | `s.SampleCmpLevelZero(s_sampler, uv, depth)` |
+//! | `texel_fetch(t, at, lod)` | `t.Load(fluxion_texel(at, lod))`: the level as the last lane |
+//! | `texture_size(t, lod)` | `fluxion_size_t(lod)`, which calls `t.GetDimensions` |
 //! | `fract`, `mix`, `inversesqrt` | `frac`, `lerp`, `rsqrt` |
 //! | `m * v` | `mul(m, v)` |
 //! | `vec4(x)` for one scalar `x` | `((float4)(x))` |
@@ -109,6 +111,30 @@ pub fn emit(
         try w.print("{s} {s}_sampler : register(s{d});\n", .{ sampler, t.name, t.slot });
     }
     if (program.textures.len > 0) try w.writeByte('\n');
+
+    // `texel_fetch` and `texture_size` as expressions: `Load` wants the
+    // level beside the place, and `GetDimensions` gives the size in out
+    // parameters of a statement.
+    if (usesBuiltin(program, .texel_fetch)) {
+        try w.writeAll("int3 fluxion_texel(int2 at, int level) { return int3(at, level); }\n");
+        try w.writeAll("int4 fluxion_texel(int3 at, int level) { return int4(at, level); }\n\n");
+    }
+    if (usesBuiltin(program, .texture_size)) {
+        for (program.textures) |t| {
+            switch (t.ty) {
+                .texture2d, .texture2d_shadow => try w.print(
+                    "int2 fluxion_size_{0s}(int level) {{ uint w, h, levels; {0s}.GetDimensions((uint)level, w, h, levels); return int2(w, h); }}\n",
+                    .{t.name},
+                ),
+                .texture3d, .texture2d_array => try w.print(
+                    "int3 fluxion_size_{0s}(int level) {{ uint w, h, d, levels; {0s}.GetDimensions((uint)level, w, h, d, levels); return int3(w, h, d); }}\n",
+                    .{t.name},
+                ),
+                else => {},
+            }
+        }
+        try w.writeByte('\n');
+    }
 
     for (program.constants) |c| {
         try w.print("static const {s} {s} = ", .{ c.ty.hlsl(), c.name });
@@ -200,6 +226,54 @@ fn signature(self: *Emitter, f: ast.Function) Emitter.Error!void {
         try self.w.print("{s} {s}", .{ param.ty.hlsl(), param.name });
     }
     try self.w.writeByte(')');
+}
+
+/// Is `which` called anywhere in the program: a stage, a function, a
+/// constant? What decides whether its helper is written.
+fn usesBuiltin(program: *const ast.Program, which: ast.Builtin) bool {
+    for (program.functions) |f| if (callsIn(f.body, which)) return true;
+    for (program.constants) |c| if (callsExpr(c.value, which)) return true;
+    if (program.vertex) |v| if (callsIn(v.body, which)) return true;
+    if (program.fragment) |f| if (callsIn(f.body, which)) return true;
+    return false;
+}
+
+fn callsIn(statements: []const ast.Stmt, which: ast.Builtin) bool {
+    for (statements) |stmt| {
+        const found = switch (stmt.kind) {
+            .declare => |d| if (d.value) |v| callsExpr(v, which) else false,
+            .assign => |a| callsExpr(a.target, which) or callsExpr(a.value, which),
+            .expression => |e| callsExpr(e, which),
+            .conditional => |c| callsExpr(c.cond, which) or callsIn(c.then, which) or
+                (if (c.otherwise) |o| callsIn(o, which) else false),
+            .loop => |l| (if (l.init) |i| (if (i.value) |v| callsExpr(v, which) else false) else false) or
+                (if (l.cond) |c| callsExpr(c, which) else false) or
+                (if (l.step) |s| callsExpr(s.value, which) else false) or
+                callsIn(l.body, which),
+            .while_loop => |l| callsExpr(l.cond, which) or callsIn(l.body, which),
+            .ret => |v| if (v) |value| callsExpr(value, which) else false,
+            .discard => false,
+            .block => |inner| callsIn(inner, which),
+        };
+        if (found) return true;
+    }
+    return false;
+}
+
+fn callsExpr(expr: *const ast.Expr, which: ast.Builtin) bool {
+    return switch (expr.kind) {
+        .field => |f| callsExpr(f.base, which),
+        .call => |c| blk: {
+            if (c.target == .builtin and c.target.builtin == which) break :blk true;
+            for (c.args) |arg| if (callsExpr(arg, which)) break :blk true;
+            break :blk false;
+        },
+        .index => |i| callsExpr(i.base, which) or callsExpr(i.index, which),
+        .unary => |u| callsExpr(u.operand, which),
+        .binary => |b| callsExpr(b.lhs, which) or callsExpr(b.rhs, which),
+        .ternary => |t| callsExpr(t.cond, which) or callsExpr(t.then, which) or callsExpr(t.other, which),
+        else => false,
+    };
 }
 
 /// Is one of the stage's own inputs read anywhere in here? Only the two

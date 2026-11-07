@@ -69,6 +69,9 @@ pub const Op = enum(u16) {
     image_sample_implicit_lod = 87,
     image_sample_explicit_lod = 88,
     image_sample_dref_explicit_lod = 90,
+    image_fetch = 95,
+    image = 100,
+    image_query_size_lod = 103,
     convert_f_to_u = 109,
     convert_f_to_s = 110,
     convert_s_to_f = 111,
@@ -200,7 +203,7 @@ pub const Std450 = enum(u32) {
 /// The name the extended set is imported under.
 pub const std450_name = "GLSL.std.450";
 
-pub const Capability = enum(u32) { shader = 1 };
+pub const Capability = enum(u32) { shader = 1, image_query = 50 };
 pub const AddressingModel = enum(u32) { logical = 0 };
 pub const MemoryModel = enum(u32) { glsl450 = 1 };
 pub const ExecutionModel = enum(u32) { vertex = 0, fragment = 4 };
@@ -324,6 +327,9 @@ pub fn info(op: Op) Info {
         .image_sample_implicit_lod => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .lits } },
         .image_sample_explicit_lod => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .lit, .ids } },
         .image_sample_dref_explicit_lod => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .id, .lit, .ids } },
+        .image_fetch => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .lits } },
+        .image => .{ .has_type = t, .has_result = t, .operands = &.{.id} },
+        .image_query_size_lod => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id } },
 
         .convert_f_to_s, .convert_s_to_f, .convert_f_to_u, .convert_u_to_f, .bitcast, .not, .s_negate, .f_negate, .logical_not, .dpdx, .dpdy => .{
             .has_type = t,

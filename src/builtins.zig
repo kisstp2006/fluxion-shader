@@ -57,6 +57,11 @@ pub const Typing = enum {
     sample_level,
     /// A shadow texture, a `vec2` and a depth in, a `float` out.
     sample_compare,
+    /// A texture, its texel's place in whole numbers and a level in, a
+    /// `vec4` out.
+    texel_fetch,
+    /// A texture and a level in, how many texels across in whole numbers out.
+    texture_size,
     /// A matrix in, the same one out.
     matrix,
 };
@@ -116,6 +121,10 @@ pub const Spirv = struct {
         /// `OpDot` on vectors, and a product on two scalars, which `OpDot`
         /// does not take.
         dot,
+        /// `OpImage` out of the combined image, and `OpImageFetch` from it.
+        texel_fetch,
+        /// `OpImage`, and `OpImageQuerySizeLod` of it - `ImageQuery`.
+        texture_size,
     };
 };
 
@@ -194,6 +203,24 @@ pub const table = [_]Row{
         .glsl = .{ .call = "texture" },
         .hlsl = .{ .template = "{0}.SampleBias({0}_sampler, {1}, {2})" },
         .spirv = .{ .lower = .{ .recipe = .sample_bias } },
+    }),
+    // A texel, as it is. Direct3D's `Load` takes the level as the last
+    // lane of the place, which `fluxion_texel` puts there; its size is out
+    // parameters of a statement, which `fluxion_size_` wraps for each
+    // texture. See `hlsl`.
+    r(.texel_fetch, .{
+        .args = .{ 3, 3 },
+        .typing = .texel_fetch,
+        .glsl = .{ .call = "texelFetch" },
+        .hlsl = .{ .template = "{0}.Load(fluxion_texel({1}, {2}))" },
+        .spirv = .{ .lower = .{ .recipe = .texel_fetch } },
+    }),
+    r(.texture_size, .{
+        .args = .{ 2, 2 },
+        .typing = .texture_size,
+        .glsl = .{ .call = "textureSize" },
+        .hlsl = .{ .template = "fluxion_size_{0}({1})" },
+        .spirv = .{ .lower = .{ .recipe = .texture_size } },
     }),
     r(.sample_compare, .{
         .args = .{ 3, 3 },

@@ -47,6 +47,8 @@ functions: Words = .empty,
 /// The id of `GLSL.std.450`, or zero until something is lowered to it. Imported
 /// only when used, so a shader with no builtin in it has no import.
 std450: u32 = 0,
+/// `ImageQuery` is asked for: a texture's size was read.
+image_query: bool = false,
 
 interned: std.HashMapUnmanaged([]const u32, u32, KeyContext, 80) = .empty,
 
@@ -229,6 +231,7 @@ pub fn finish(self: *Builder, out: Allocator) Allocator.Error![]u32 {
     var head: Words = .empty;
     const a = self.allocator();
     try self.emit(&head, .capability, &.{@backingInt(op.Capability.shader)});
+    if (self.image_query) try self.emit(&head, .capability, &.{@backingInt(op.Capability.image_query)});
     if (self.std450 != 0) {
         var import: Words = .empty;
         try import.append(a, self.std450);

@@ -342,6 +342,11 @@ pub const Builtin = enum {
     sample_level,
     sample_bias,
     sample_compare,
+    /// One texel, by where it is in whole numbers and which level: no
+    /// filter, no edge rule, what is there.
+    texel_fetch,
+    /// How many texels across a level is, in whole numbers.
+    texture_size,
     // One argument, componentwise.
     abs,
     floor,
