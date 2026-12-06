@@ -15,7 +15,7 @@
 //! emitter can write; an opcode it does not know is a failure and not a skip.
 //!
 //! Beside `verify` is `uniformBlocks`, which reads the layout decorations
-//! back out of a module: what a test needs to hold them to what `sema`
+//! back out of a module: what a test needs to hold them to what the checker
 //! computed.
 
 const std = @import("std");

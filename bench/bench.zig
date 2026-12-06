@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Compiling shaders, timed: each stage of the front end on its own, each
-//! target's emitter on its own, and the whole compile.
+//! Compiling shaders, timed: the lexer on its own, the front end (lexing,
+//! parsing, checking) on its own, each target compiled alone, every target
+//! at once, and what an editor asks on a keystroke.
 //!
 //!   zig build bench                          timings, printed
 //!   zig build bench -- --out shader.json     and written as fluxion-bench-v1
-//!   zig build bench -- --only emit --quick   some of them, five rounds
+//!   zig build bench -- --only compile --quick   some of them, five rounds
 //!
 //! One operation is the whole test corpus - every shader the suite hands to
 //! the validators, the sprite, quad and demo shaders the examples compile
-//! among them - so every run compiles the same sources. Work that a stage
-//! allocates goes into an arena that is reset, keeping its memory, between
-//! operations, as a compiler that runs again would.
+//! among them - so every run compiles the same sources. A target's emitter
+//! costs what its `compile-*-only` case takes beyond `check-corpus`.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -20,7 +20,6 @@ const corpus = @import("shader_corpus");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const ast = shader.ast;
 
 const lib_name = "shader";
 
@@ -59,7 +58,6 @@ pub fn main(init: std.process.Init) !void {
 
     var bench: Bench = .{ .io = io, .arena = arena, .out = out, .options = options };
 
-    // ------------------------------------------------------------- sources
     var source_bytes: u64 = 0;
     var source_lines: u64 = 0;
     for (corpus.all) |entry| {
@@ -69,75 +67,34 @@ pub fn main(init: std.process.Init) !void {
     try out.print("corpus: {d} shaders, {d} lines, {d} bytes\n", .{ corpus.all.len, source_lines, source_bytes });
     try bench.header();
 
-    // What each stage starts from, made once and kept: the tokens for the
-    // parser, checked trees for the emitters.
-    const tokens = try arena.alloc([]const shader.lex.Token, corpus.all.len);
-    const programs = try arena.alloc(ast.Program, corpus.all.len);
-    for (corpus.all, tokens, programs) |entry, *t, *p| {
-        var failure: shader.lex.Failure = undefined;
-        t.* = try shader.lex.tokenize(arena, entry.source, &failure);
-        var diagnostics: shader.Diagnostics = .init(entry.source, null_log);
-        p.* = shader.front(arena, entry.source, &diagnostics) catch |err| {
-            std.debug.print("{s}: {t}\n", .{ entry.name, err });
-            return err;
-        };
-    }
-
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
 
-    const front_per: Per = .{ .units = source_lines, .unit_name = "lines_s" };
+    const per: Per = .{ .units = source_lines, .unit_name = "lines_s" };
     {
         var c: Lexing = .{ .scratch = &scratch, .bytes = source_bytes };
-        try bench.run("lex-corpus", &c, front_per);
+        try bench.run("lex-corpus", &c, per);
     }
-    {
-        var c: Parsing = .{ .scratch = &scratch, .tokens = tokens, .bytes = source_bytes };
-        try bench.run("parse-corpus", &c, front_per);
-    }
-    {
-        // Lexing, parsing and checking: what is left once the two above are
-        // taken away is the checker's.
-        var c: FrontEnd = .{ .scratch = &scratch, .bytes = source_bytes };
-        try bench.run("front-lex-parse-sema-corpus", &c, front_per);
-    }
-
-    var text: Io.Writer.Allocating = .init(gpa);
-    defer text.deinit();
     inline for (.{
-        .{ "emit-glsl330-corpus", shader.target.Id.glsl_330 },
-        .{ "emit-glsl-es300-corpus", shader.target.Id.glsl_es_300 },
-        .{ "emit-hlsl50-corpus", shader.target.Id.hlsl_50 },
+        .{ "check-corpus", &.{} },
+        .{ "compile-glsl330-only-corpus", &.{.glsl_330} },
+        .{ "compile-glsl-es300-only-corpus", &.{.glsl_es_300} },
+        .{ "compile-hlsl50-only-corpus", &.{.hlsl_50} },
+        .{ "compile-spirv-only-corpus", &.{.spirv_vulkan} },
     }) |row| {
-        var c: TextEmitting = .{ .programs = programs, .text = &text, .emit = shader.target.builtin_targets[@backingInt(row[1])].emit.text };
-        try c.run(); // to know the size of what it writes
-        try bench.run(row[0], &c, front_per);
-    }
-    {
-        var c: SpirvEmitting = .{ .scratch = &scratch, .programs = programs };
+        var c: Compiling = .{ .gpa = gpa, .options = .{ .targets = .of(row[1]) } };
         try c.run();
-        try bench.run("emit-spirv-vulkan-corpus", &c, front_per);
+        try bench.run(row[0], &c, per);
     }
-
     {
         var c: Compiling = .{ .gpa = gpa, .options = .{} };
         try c.run();
-        try bench.run("compile-all-targets-corpus", &c, front_per);
-    }
-    {
-        var c: Compiling = .{ .gpa = gpa, .options = .{ .targets = .of(&.{.spirv_vulkan}) } };
-        try c.run();
-        try bench.run("compile-spirv-only-corpus", &c, front_per);
-    }
-    {
-        var c: Compiling = .{ .gpa = gpa, .options = .{ .targets = .of(&.{.glsl_330}) } };
-        try c.run();
-        try bench.run("compile-glsl330-only-corpus", &c, front_per);
+        try bench.run("compile-all-targets-corpus", &c, per);
     }
     {
         // What an editor does on every keystroke.
         var c: Analysing = .{ .gpa = gpa, .scratch = &scratch, .bytes = source_bytes };
-        try bench.run("editor-analyze-corpus", &c, front_per);
+        try bench.run("editor-analyze-corpus", &c, per);
     }
 
     try bench.finish(gpa);
@@ -163,77 +120,6 @@ const Lexing = struct {
             const tokens = try shader.lex.tokenize(self.scratch.allocator(), entry.source, &failure);
             std.mem.doNotOptimizeAway(tokens.ptr);
         }
-    }
-};
-
-const Parsing = struct {
-    scratch: *std.heap.ArenaAllocator,
-    tokens: []const []const shader.lex.Token,
-    bytes: u64,
-
-    pub fn run(self: *Parsing) !void {
-        _ = self.scratch.reset(.retain_capacity);
-        for (corpus.all, self.tokens) |entry, tokens| {
-            var diagnostics: shader.Diagnostics = .init(entry.source, null_log);
-            const program = try shader.parse.parse(self.scratch.allocator(), tokens, &diagnostics);
-            std.mem.doNotOptimizeAway(&program);
-        }
-    }
-};
-
-const FrontEnd = struct {
-    scratch: *std.heap.ArenaAllocator,
-    bytes: u64,
-
-    pub fn run(self: *FrontEnd) !void {
-        _ = self.scratch.reset(.retain_capacity);
-        for (corpus.all) |entry| {
-            var diagnostics: shader.Diagnostics = .init(entry.source, null_log);
-            const program = try shader.front(self.scratch.allocator(), entry.source, &diagnostics);
-            std.mem.doNotOptimizeAway(&program);
-        }
-    }
-};
-
-/// One text target, both stages of every shader, into one reused buffer.
-const TextEmitting = struct {
-    programs: []const ast.Program,
-    text: *Io.Writer.Allocating,
-    emit: shader.Target.TextFn,
-    /// Bytes of source written.
-    bytes: u64 = 0,
-
-    pub fn run(self: *TextEmitting) !void {
-        var written: u64 = 0;
-        for (self.programs) |*program| {
-            inline for (.{ .vertex, .fragment }) |stage| {
-                self.text.clearRetainingCapacity();
-                try self.emit(program, stage, &self.text.writer);
-                written += self.text.written().len;
-                std.mem.doNotOptimizeAway(self.text.written().ptr);
-            }
-        }
-        self.bytes = written;
-    }
-};
-
-const SpirvEmitting = struct {
-    scratch: *std.heap.ArenaAllocator,
-    programs: []const ast.Program,
-    /// Bytes of SPIR-V written.
-    bytes: u64 = 0,
-
-    pub fn run(self: *SpirvEmitting) !void {
-        _ = self.scratch.reset(.retain_capacity);
-        var written: u64 = 0;
-        for (self.programs) |*program| {
-            inline for (.{ .vertex, .fragment }) |stage| {
-                const words = try shader.spirv.emit(self.scratch.allocator(), program, stage, .{});
-                written += words.len * 4;
-                std.mem.doNotOptimizeAway(words.ptr);
-            }
-        }
-        self.bytes = written;
     }
 };
 

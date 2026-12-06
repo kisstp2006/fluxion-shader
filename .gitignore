@@ -29,6 +29,10 @@ zig-pkg/
 *.dylib
 *.wasm
 
+# What `dotnet build` leaves next to the C# binding and its test program.
+**/bin/
+**/obj/
+
 # What a run that ended badly leaves behind. Large, machine-specific, and
 # worth nothing once the bug it came from is fixed.
 core

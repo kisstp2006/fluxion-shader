@@ -15,10 +15,15 @@ const fx_meta = @import("fx_meta.zig");
 const Allocator = std.mem.Allocator;
 const root = @import("root.zig");
 const ast = @import("ast.zig");
-const builtins = @import("builtins.zig");
-const Diagnostics = @import("diag.zig");
 
-pub const Problem = Diagnostics.Problem;
+/// A message as data, for an editor that marks where it is rather than
+/// printing it: where it is, from one, and what it says.
+pub const Problem = struct {
+    offset: u32,
+    line: u32,
+    column: u32,
+    message: []const u8,
+};
 
 // ---------------------------------------------------------------------------
 // The words
@@ -52,7 +57,7 @@ pub const Word = struct {
     doc: []const u8,
 };
 
-/// What each builtin takes and does. Every row of `builtins.table` has one,
+/// What each builtin takes and does. Every `ast.Builtin` has one,
 /// which a test makes sure of.
 pub const builtin_docs = [_]struct { name: []const u8, params: []const u8, doc: []const u8 }{
     .{ .name = "sample", .params = "texture, uv", .doc = "The texture's colour at `uv`, from nought to one across and down - a vec3 inside a texture3d - filtered: a vec4." },
@@ -460,17 +465,7 @@ pub fn analyze(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.E
 
 /// What is wrong with `source`, as the compiler says it.
 pub fn check(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.Error![]const Problem {
-    var scratch: std.heap.ArenaAllocator = .init(gpa);
-    defer scratch.deinit();
-    var list: std.ArrayList(Problem) = .empty;
-    var discarding: std.Io.Writer.Discarding = .init(&.{});
-    var diagnostics: Diagnostics = .init(source, &discarding.writer);
-    diagnostics.keepIn(arena, &list);
-    _ = root.front(scratch.allocator(), source, &diagnostics) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.CompileFailed => {},
-    };
-    return list.items;
+    return root.problems(gpa, arena, source);
 }
 
 fn tokensOf(arena: Allocator, source: []const u8, lexemes: []const Lexeme, decls: []const Declaration) Allocator.Error![]const Token {
@@ -493,7 +488,7 @@ fn kindOfWord(source: []const u8, l: Lexeme, decls: []const Declaration) ?TokenK
     if (isIn(&keywords, word)) return .keyword;
     if (isIn(&constants, word)) return .constant;
     if (isType(word)) return .type;
-    if (builtins.find(word) != null) return .builtin;
+    if (ast.Builtin.fromName(word) != null) return .builtin;
     if (docOf(&outputs, word) != null) return .output;
     const d = declarationOf(decls, word, l.start) orelse return null;
     return switch (d.kind) {
@@ -716,13 +711,14 @@ const example =
 ;
 
 test "every builtin has what it takes and what it does" {
-    for (builtins.table) |row| {
-        if (builtinDoc(row.name) == null) {
-            std.debug.print("no doc for the builtin `{s}`\n", .{row.name});
+    const names = comptime fx_meta.enumFields(@typeInfo(ast.Builtin).@"enum");
+    inline for (names) |field| {
+        if (builtinDoc(field.name) == null) {
+            std.debug.print("no doc for the builtin `{s}`\n", .{field.name});
             return error.TestExpectedEqual;
         }
     }
-    try testing.expectEqual(builtins.table.len, builtin_docs.len);
+    try testing.expectEqual(names.len, builtin_docs.len);
     try testing.expectEqual(fx_meta.enumFields(@typeInfo(ast.Type).@"enum").len, type_docs.len);
 }
 

@@ -1,0 +1,234 @@
+/* SPDX-License-Identifier: BSL-1.0 */
+/*
+ * Fluxion Shader - the C core.
+ *
+ * One shader source in, written out as GLSL 3.30 core, GLSL ES 3.00, HLSL
+ * for shader model 5.0 and SPIR-V for Vulkan 1.0, with the numbers a
+ * pipeline is described with beside them: which location each attribute is
+ * at, which slot each block and texture is bound to, where each field of a
+ * block starts. The Zig module, the C3 module and the C# binding are this,
+ * so every one of them writes the same bytes for the same source.
+ *
+ *   fx_shader_options options = fx_shader_default_options();
+ *   options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_50);  // the one wanted
+ *   const fx_shader_module *m;
+ *   int status = fx_shader_compile(source, length, &options, &allocator, &m);
+ *   if (status == FX_SHADER_COMPILE_FAILED) puts(m->log.ptr);  // line:column: what
+ *   ...
+ *   fx_shader_free(m);
+ *
+ * Conventions
+ *   - Nothing allocates except through the fx_shader_allocator handed in;
+ *     a module is one free away from gone.
+ *   - Every string a module holds is null-terminated, and its `len` does not
+ *     count the terminator.
+ *   - A target not asked for is FX_SHADER_OUTPUT_NONE: ask for the backend
+ *     that runs, and only it is written.
+ */
+#ifndef FLUXION_SHADER_H
+#define FLUXION_SHADER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32) && defined(FX_SHADER_SHARED)
+# ifdef FX_SHADER_BUILD
+#  define FX_SHADER_API __declspec(dllexport)
+# else
+#  define FX_SHADER_API __declspec(dllimport)
+# endif
+#elif defined(FX_SHADER_SHARED) && defined(FX_SHADER_BUILD) && defined(__GNUC__)
+# define FX_SHADER_API __attribute__((visibility("default")))
+#else
+# define FX_SHADER_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FX_SHADER_ABI_VERSION 1u
+
+typedef enum fx_shader_status {
+    FX_SHADER_OK = 0,
+    /* The source is wrong, or a target cannot say it: the module's log and
+       problems say what and where. */
+    FX_SHADER_COMPILE_FAILED = 1,
+    /* The allocator refused. No module. */
+    FX_SHADER_OUT_OF_MEMORY = 2,
+    /* A null pointer where one is needed. */
+    FX_SHADER_INVALID_ARGUMENT = 3
+} fx_shader_status;
+
+/* realloc(ptr, old_size, new_size): new_size 0 frees and returns null; ptr
+   null allocates. Memory comes back aligned to 16. Null is a refusal. */
+typedef void *(*fx_shader_realloc_fn)(void *context, void *ptr, size_t old_size, size_t new_size);
+typedef struct fx_shader_allocator {
+    fx_shader_realloc_fn realloc_fn;
+    void *context;
+} fx_shader_allocator;
+
+/* The targets, by number. */
+typedef enum fx_shader_target {
+    FX_SHADER_GLSL_330 = 0,     /* desktop OpenGL 3.3 */
+    FX_SHADER_GLSL_ES_300 = 1,  /* WebGL 2, OpenGL ES 3.0 */
+    FX_SHADER_HLSL_50 = 2,      /* Direct3D 11, and what Direct3D 12's toolchain compiles */
+    FX_SHADER_SPIRV_VULKAN = 3, /* Vulkan 1.0: SPIR-V 1.0, one module per stage */
+    FX_SHADER_TARGET_COUNT = 4
+} fx_shader_target;
+#define FX_SHADER_TARGET_BIT(target) (1u << (target))
+#define FX_SHADER_ALL_TARGETS 0xFu
+
+/* Every type the language has, in the order of the Zig module's `Type`. */
+typedef enum fx_shader_type {
+    FX_SHADER_VOID, FX_SHADER_BOOL, FX_SHADER_INT, FX_SHADER_FLOAT,
+    FX_SHADER_VEC2, FX_SHADER_VEC3, FX_SHADER_VEC4,
+    FX_SHADER_MAT2, FX_SHADER_MAT3, FX_SHADER_MAT4,
+    FX_SHADER_UINT, FX_SHADER_IVEC2, FX_SHADER_IVEC3, FX_SHADER_IVEC4,
+    FX_SHADER_UVEC2, FX_SHADER_UVEC3, FX_SHADER_UVEC4,
+    FX_SHADER_TEXTURE2D, FX_SHADER_TEXTURE2D_SHADOW, FX_SHADER_TEXTURE3D,
+    FX_SHADER_TEXTURE2D_ARRAY, FX_SHADER_TEXTURE_CUBE,
+    FX_SHADER_TYPE_COUNT
+} fx_shader_type;
+
+typedef struct fx_shader_options {
+    /* FX_SHADER_TARGET_BIT of each target to write; 0 checks the source
+       and writes nothing, which is what an editor wants for its problems. */
+    uint32_t targets;
+    /* SPIR-V: the descriptor set of every uniform block (0) and of every
+       texture (1). Binding = slot within it. */
+    uint32_t uniform_set;
+    uint32_t texture_set;
+    /* SPIR-V: OpName on everything, so a disassembly reads like the source. */
+    uint32_t debug_names;
+    /* The fragment stage gives no colour, only depth: a shadow map, a prepass. */
+    uint32_t depth_only;
+} fx_shader_options;
+
+/* Every target, the sets 0 and 1, no names, a colour. */
+FX_SHADER_API fx_shader_options fx_shader_default_options(void);
+
+typedef struct fx_shader_string {
+    const char *ptr;
+    size_t len;
+} fx_shader_string;
+
+typedef enum fx_shader_output_kind {
+    FX_SHADER_OUTPUT_NONE = 0,
+    FX_SHADER_OUTPUT_TEXT = 1,  /* `vertex` and `fragment` are char, null-terminated; lengths in bytes */
+    FX_SHADER_OUTPUT_WORDS = 2  /* `vertex` and `fragment` are uint32_t; lengths in words */
+} fx_shader_output_kind;
+
+typedef struct fx_shader_output {
+    uint32_t kind;
+    const void *vertex;
+    size_t vertex_length;
+    const void *fragment;
+    size_t fragment_length;
+} fx_shader_output;
+
+typedef struct fx_shader_attribute {
+    fx_shader_string name;
+    uint32_t type;
+    uint32_t location; /* layout(location = n), ATTRn, Location n */
+} fx_shader_attribute;
+
+typedef struct fx_shader_field {
+    fx_shader_string name;
+    uint32_t type;           /* of the field, or of each element of an array */
+    uint32_t count;          /* elements, for an array; 0 for one value */
+    uint32_t offset;         /* bytes from the block's start, under std140 */
+    uint32_t default_count;  /* floats in `defaults`, 0 when it says nothing */
+    const float *defaults;   /* `float strength = 0.5;`: one per component */
+} fx_shader_field;
+
+typedef struct fx_shader_block {
+    fx_shader_string name;
+    uint32_t slot;
+    uint32_t size; /* bytes, a multiple of sixteen */
+    const fx_shader_field *fields;
+    size_t field_count;
+} fx_shader_block;
+
+typedef struct fx_shader_texture {
+    fx_shader_string name;
+    uint32_t slot;
+    uint32_t type; /* one of the FX_SHADER_TEXTURE* types */
+} fx_shader_texture;
+
+/* One message, as data: where, from one, and what. `message` is the text
+   after `line:column: ` in the log. */
+typedef struct fx_shader_problem {
+    uint32_t offset;
+    uint32_t line;
+    uint32_t column;
+    fx_shader_string message;
+} fx_shader_problem;
+
+typedef struct fx_shader_module {
+    /* What fx_shader_compile returned: FX_SHADER_OK or FX_SHADER_COMPILE_FAILED. */
+    uint32_t status;
+    /* By target number. */
+    fx_shader_output outputs[FX_SHADER_TARGET_COUNT];
+    /* In the order the source declared them; empty unless it compiled. */
+    const fx_shader_attribute *attributes;
+    size_t attribute_count;
+    const fx_shader_block *blocks;
+    size_t block_count;
+    const fx_shader_texture *textures;
+    size_t texture_count;
+    /* Everything wrong, as a reader would want it printed: each message
+       with its line under it and a caret at the column. Empty when nothing
+       was. */
+    fx_shader_string log;
+    const fx_shader_problem *problems;
+    size_t problem_count;
+} fx_shader_module;
+
+FX_SHADER_API uint32_t fx_shader_abi_version(void);
+
+/* Compile `source`. FX_SHADER_OK and FX_SHADER_COMPILE_FAILED both give a
+   module, which fx_shader_free gives back; FX_SHADER_OUT_OF_MEMORY and
+   FX_SHADER_INVALID_ARGUMENT give none. */
+FX_SHADER_API int fx_shader_compile(const char *source, size_t length, const fx_shader_options *options,
+                                    const fx_shader_allocator *allocator, const fx_shader_module **module);
+FX_SHADER_API void fx_shader_free(const fx_shader_module *module);
+
+/* ----------------------------------------------------------------- tokens */
+
+/* Token kinds, in the order of the Zig module's `lex.Kind`. */
+typedef enum fx_shader_token_kind {
+    FX_SHADER_TOKEN_IDENTIFIER = 41,
+    FX_SHADER_TOKEN_NUMBER = 42,
+    FX_SHADER_TOKEN_EOF = 58
+} fx_shader_token_kind;
+
+typedef struct fx_shader_token {
+    uint32_t kind;
+    uint32_t offset;
+    uint32_t length;
+} fx_shader_token;
+
+typedef enum fx_shader_lex_error {
+    FX_SHADER_LEX_UNEXPECTED_BYTE = 1,
+    FX_SHADER_LEX_MALFORMED_NUMBER = 2,
+    FX_SHADER_LEX_UNTERMINATED_COMMENT = 3
+} fx_shader_lex_error;
+
+/* The tokens of `source`, ending with one FX_SHADER_TOKEN_EOF, into
+   `tokens`: *count is how many there are, of which the first `capacity` are
+   written - call again with more room when it is larger. On a mistake,
+   FX_SHADER_COMPILE_FAILED with *error (an fx_shader_lex_error) and
+   *error_offset. Never more than length + 1 tokens. */
+FX_SHADER_API int fx_shader_tokenize(const char *source, size_t length, fx_shader_token *tokens, size_t capacity,
+                                     size_t *count, uint32_t *error, uint32_t *error_offset);
+
+/* What a message calls a token kind: "`(`", "a name", "the end of the source". */
+FX_SHADER_API const char *fx_shader_token_describe(uint32_t kind);
+/* A type as the source (0), GLSL (1) or HLSL (2) spells it; "" out of range. */
+FX_SHADER_API const char *fx_shader_type_spelling(uint32_t type, uint32_t language);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -6,8 +6,8 @@
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x3900ee3c124ca116,
     .dependencies = .{
-        // The cursor the lexer reads with, and the line-and-column a
-        // diagnostic is printed at.
+        // Header only, for the C core: the cursor the lexer reads with, and
+        // the line-and-column a diagnostic is printed at.
         .fluxion_text = .{
             .url = "git+https://github.com/kisstp2006/fluxion-text#93c8deab7c1f7755e0f2ebf977724611d1de8d7c",
             .hash = "fluxion_text-0.2.1-cIhfip_aBACNW1NUZj5g6N_1qg1PMqlfXpvH10Ellp9K",
@@ -17,6 +17,8 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "Code",
         "README.md",
+        "LICENSE",
     },
 }

@@ -1,19 +1,33 @@
 # Fluxion Shader
 
-One shader, in the language of whichever backend asks. For Zig 0.17.
+One shader, in the language of whichever backend asks. A C core, with APIs
+for Zig 0.17, C# (.NET 10) and C3.
+
+The compiler is C11, in `Code/ShaderCompiler/Implementation/`, one file a
+stage:
+
+| File | What it is |
+| --- | --- |
+| `lexer.c` | Source text into tokens, over [Fluxion Text](https://github.com/kisstp2006/fluxion-text)'s cursor. |
+| `parser.c` | Tokens into a tree. Recursive descent, one token of lookahead, and it stops at the first thing it cannot read. |
+| `check.c` | What the tree means: every name resolved, every expression typed, every call matched. Reports as many mistakes as it finds, not just the first. |
+| `common.c` | Memory, the types, and the functions the language brings with it, as one table: name, arity, typing, and how each target spells or lowers it. Where a complaint goes, with the line under it and a caret at the column. |
+| `text.c`, `glsl.c` | The tree as GLSL 3.30 core, and as GLSL ES 3.00 for WebGL 2. |
+| `hlsl.c` | The tree as HLSL for shader model 5.0. |
+| `spirv.c` | The tree as SPIR-V 1.0 for Vulkan 1.0: one module per stage, as words. |
+| `api.c` | `fx_shader_compile` and the rest of `Code/ShaderCompiler/fluxion_shader.h`. |
+
+The Zig module, `src/`, is that core behind the API it has always had:
 
 | Module | What it is |
 | --- | --- |
-| `lex` | Source text into tokens, over [Fluxion Text](https://github.com/kisstp2006/fluxion-text)'s cursor. |
-| `parse` | Tokens into a tree. Recursive descent, one token of lookahead, and it stops at the first thing it cannot read. |
-| `sema` | What the tree means: every name resolved, every expression typed, every call matched. Reports as many mistakes as it finds, not just the first. |
-| `builtins` | The functions the language brings with it, as one table: name, arity, typing, and how each target spells or lowers it. |
-| `target` | What the tree can be written out as, as a table: name, family, text or words, and the function that writes it. |
-| `glsl` | The tree as GLSL 3.30 core, and as GLSL ES 3.00 for WebGL 2. |
-| `hlsl` | The tree as HLSL for shader model 5.0. |
-| `spirv` | The tree as SPIR-V 1.0 for Vulkan 1.0: one module per stage, as `[]const u32`. |
+| `lex` | Source text into tokens. |
+| `target` | The outputs, by number, and which ones to write. |
+| `glsl` | The two GLSL dialects' first lines. |
+| `ast` | Every type the language has, and every builtin. |
+| `spirv` | SPIR-V's numbers, and a reader that checks a module's structure. |
 | `Module` | What comes out: what every target wrote, and the numbers a pipeline is described with. |
-| `diag` | Where a complaint goes, with the line under it and a caret at the column. |
+| `service` | What an editor asks of a shader being written. |
 
 ```zig
 const shader = @import("fluxion_shader");
@@ -78,9 +92,9 @@ GLSLs differ only in their first lines - `#version 300 es`, and the
 precisions ES leaves undeclared - and a test holds the rest of the two to
 being the same text, byte for byte.
 
-**Everything that varies is a row in a table.** What an output is, is a row of
-[`target`](#targets). What a builtin is called in each of them is a row of
-[`builtins`](#the-functions-it-brings). Adding an output or a builtin is
+**Everything that varies is a row in a table.** What a builtin is called in
+each target is a row of the builtin table in `common.c`
+([the functions it brings](#the-functions-it-brings)). Adding a builtin is
 adding a row, not finding the `switch` in five files that has to learn about
 it.
 
@@ -222,25 +236,21 @@ attribute could not be.
 
 A list rather than "whatever the driver has", because a name is only in it
 once it is known to mean the same thing everywhere. It is one table,
-`builtins.table`, with a row per function:
+`builtins` in `Code/ShaderCompiler/Implementation/common.c`, with a row per
+function:
 
-```zig
-r(.atan, .{
-    .args = .{ 1, 2 },                 // how many arguments, as a range
-    .typing = .uniform_width,          // how their types decide the result
-    .hlsl = .{ .call_by_arity = .{ .one = "atan", .two = "atan2" } },
-    .spirv = .{ .lower = .{ .ext_by_arity = .{ .one = .atan, .two = .atan2 } } },
-}),
+```c
+/*   name    arity  typing            glsl hlsl    hlsl, 2 args  lowered as      widen  1 arg  2 args */
+ROW("atan", 1, 2, TY_UNIFORM_WIDTH, 0,   "atan", "atan2",      L_EXT_BY_ARITY, 0,     18,    25),
 ```
 
-`sema` reads the arity and the typing, each text emitter reads its own
+The checker reads the arity and the typing, each text emitter reads its own
 column - a name, a name that depends on how many arguments there are, or a
 template with `{0}` and `{1}` where the arguments go - and the SPIR-V emitter
 reads an extended-instruction number or a core opcode, and whether scalar
 operands are widened to the vector they sit among. Where every target spells
-it the same, the row says nothing about it. A `comptime` check fails the build
-when a builtin has no row, so adding one is adding a tag to `ast.Builtin` and
-a line to the table.
+it the same, the row says nothing about it. Adding one is adding a tag to
+`ast.Builtin`, a `B_` number and a line to the table.
 
 Where the spelling differs the emitter deals with it, and where the *meaning*
 differs it is written out:
@@ -306,35 +316,48 @@ its output `.none`.
 The reflection - `attributes`, `blocks`, `textures` - is the same whichever
 targets ran.
 
-### Adding a target
+### From C, from C#, and from C3
 
-A target is a row, `{ name, family, emit }`, where `emit` is either a text
-function (`fn (*const ast.Program, sema.Where, *std.Io.Writer) !void`, one
-stage to a writer) or a words function (`fn (Allocator, *target.Request)
-![]u32`, one stage as binary). The table a program gives the compiler is
-`builtin_targets` and anything it puts after them, built at compile time
-without editing this library:
+`Code/ShaderCompiler/fluxion_shader.h` is the whole API: `fx_shader_compile`
+takes the source, an `fx_shader_options` (the target bits, the two SPIR-V
+sets, names, depth only) and an allocator, and gives a module - every target
+asked for, the reflection, the log and the problems as data - that one
+`fx_shader_free` gives back. Every Zig, C# and C3 call is this one, so they
+all write the same bytes for the same source.
 
-```zig
-const table = shader.target.builtin_targets ++ [_]shader.Target{
-    .{ .name = "glsl_450", .family = .glsl, .emit = .{ .text = emitGlsl450 } },
-};
-const glsl_450 = shader.target.idOf(&table, "glsl_450");
-
-var module = try shader.compileWith(gpa, source, &log.writer, .{
-    .table = &table,
-    .targets = .of(&.{ .glsl_330, glsl_450 }),
-});
-const written = module.output(glsl_450).text;   // .vertex, .fragment
+```c
+fx_shader_options options = fx_shader_default_options();
+options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_50);   // only what the backend runs
+const fx_shader_module *m;
+if (fx_shader_compile(source, length, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED)
+    fputs(m->log.ptr, stderr);
+fx_shader_free(m);
 ```
 
-The `family` is what the new row shares with the rows around it, and it is
-how the builtin table knows what to give it: a `glsl_450` row reads the `glsl`
-column of every builtin. A target in a language none of the families is
-needs one more column in `builtins.table` and one more `Family` - and that,
-and its row, is all it needs. A words emitter that cannot express a shader
-returns `error.Unsupported` and says why in `Request.reason`; the compile
-fails with that line in the log, as a mistake in the source would.
+`zig build native` builds it as a shared library (`fluxion_shader.dll`,
+`libfluxion_shader.so`, `.dylib`) and a static one
+(`fluxion_shader_static`), with the header. The static one is built without
+a C library - it needs only `memcpy`, `memset` and `memcmp` from the program
+it is linked into - and optimised whatever the program is built as. The C#
+binding, `Code/ShaderCompiler/Managed` (`Fluxion.ShaderCompiler`), loads the
+shared one and copies a module out into records:
+
+```csharp
+var compiled = ShaderCompiler.Compile(source, new ShaderOptions { Targets = ShaderTargets.SpirvVulkan });
+if (!compiled.Ok) Console.Error.Write(compiled.Log);
+uint[] words = compiled[ShaderTarget.SpirvVulkan].VertexWords!;
+```
+
+The C3 module is `Code/ShaderCompiler/C3/fluxion_shader.c3`,
+`module fluxion::shadercompiler`, linked against either library:
+
+```c3
+shadercompiler::Module* m = shadercompiler::compile(source)!;
+defer m.free();
+String vertex = m.text(shadercompiler::GLSL_330, VERTEX);
+```
+
+Their tests are in `UnitTests/ShaderCompilerTest/`.
 
 ## SPIR-V
 
@@ -411,7 +434,7 @@ float, is an `OpConvertSToF`, or a constant when it can be.
 
 A function is written into a module only if that stage reaches it. SPIR-V has no
 recursion, so a shader that has some is refused by this target, with a line in
-the log saying so (GLSL and HLSL have none either, and `sema` does not check);
+the log saying so (GLSL and HLSL have none either, and the checker does not check);
 so is a derivative in the vertex stage, which does not exist there.
 
 Types and constants are written once. Ids come from one counter and `Bound` is
@@ -434,7 +457,7 @@ this step**; the ones that are next are marked.
 | Matrix literals | `mat4(a, b, c, d)` builds from columns in GLSL and from rows in HLSL, and `mat4(x)` is a diagonal in one and a splat in the other. Matrices arrive in a uniform block, where they agree. |
 | `==` on vectors | GLSL returns one `bool` and HLSL returns a vector of them. Compare the components you mean. |
 | `%` on floats | `mod` is the one for those. `%` is whole numbers. |
-| DXBC and DXIL as targets | They are a row of `target` when someone writes the emitter. Until then the HLSL is what `d3dcompiler` and `dxc` take. |
+| DXBC and DXIL as targets | They are one more emitter, beside `hlsl.c`, when someone writes it. Until then the HLSL is what `d3dcompiler` and `dxc` take. |
 
 ## What comes out
 
@@ -524,8 +547,8 @@ editor has most of the time:
   colours and the declarations come from a scan that takes any bytes: each
   name is coloured by what it names, a block's field, a varying, a parameter,
   and a declaration's doc is the `//` comment right above it. What is wrong is
-  the compiler's own messages, as data - `Diagnostics.keepIn` keeps them as a
-  list as well as writing them to the log.
+  the compiler's own messages, as data - `shader.problems` - the same ones
+  the log has.
 - **`complete`** offers what the caret can see - the braces' own first, then
   the source's, then the builtins, the stage outputs, the types and the
   keywords - and a vector's components after a `.`.
@@ -535,8 +558,8 @@ editor has most of the time:
 Every builtin has what it takes and what it does in `builtin_docs`, and a test
 fails if a new one does not.
 
-`front` is the compiler's first half - read and checked, nothing written out -
-which `compileWith` and `service.check` both run.
+`service.check` is the compiler's first half - read and checked, nothing
+written out: `compileWith` with no targets.
 
 ## Validation
 
@@ -615,7 +638,11 @@ that looks right is not.
 ```bash
 zig build test                  # run the test suite (and the validators, if installed)
 zig build docs                  # generate API docs into zig-out/docs
-zig build bench                 # time lex, parse, check and each emitter (-- --out shader.json)
+zig build bench                 # time the lexer, the checker and each target (-- --out shader.json)
+zig build test-native           # the C API, from C
+zig build test-managed          # the C# binding, against the shared library (needs the .NET 10 SDK)
+zig build test-c3 -Dc3c=path/to/c3c   # the C3 module
+zig build native                # the shared and static libraries, and the header
 ```
 
 and, in Fluxion Examples:

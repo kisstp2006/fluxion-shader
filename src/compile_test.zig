@@ -1421,3 +1421,58 @@ test "a field's first value is numbers of its own type" {
         \\fragment { target = vec4(1.0); }
     , "a matrix field has no first value");
 }
+
+test "what the parser refuses, and what it says" {
+    try expectRefused("vertex { position = ; }", "expected a value");
+    try expectRefused("vertex { position = vec4(1.0) }", "expected `;`");
+    try expectRefused("attribute vec2 corner;", "expected `:`");
+    try expectRefused("attribute vec2 corner : 0.5;", "whole number");
+    try expectRefused("attribute nonsense corner : 0;", "expected a type");
+    try expectRefused("vec4 loose;", "has to be `const`");
+    try expectRefused("nonsense;", "not a type");
+    try expectRefused("vertex { } vertex { }", "a second vertex stage");
+    try expectRefused("uniform Frame : 0 { mat4 m;", "never closed");
+    try expectRefused("vertex { float x = 1.0; ", "never closed");
+    try expectRefused("vertex { 1.0 + 2.0; }", "not a statement");
+    try expectRefused("vertex { for (i = 0; i < 4; i += 1) { } }", "declaring its counter");
+    try expectRefused("vertex { for (int i = 0; i < 4; i) { } }", "not a statement");
+    try expectRefused("vertex { for (int i = 0; i < 4; nothing()) { } }", "assigns to its counter");
+    try expectRefused("vertex { [x] = 1.0; }", "only as a loop's attribute");
+    try expectRefused("vertex { [[fast]] for (int i = 0; i < 4; i += 1) { } }", "`fast` is not a loop's attribute");
+    try expectRefused("vertex { [[unroll]] position = vec4(1.0); }", "said of a `for` or a `while`");
+    try expectRefused("vertex { [[unroll] for (int i = 0; i < 4; i += 1) { } }", "expected `]`");
+}
+
+test "a message points at the line and the column, with the line under it" {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    try testing.expectError(shader.Error.CompileFailed, shader.compile(testing.allocator,
+        \\vertex {
+        \\    position = nonsense;
+        \\}
+        \\fragment { target = vec4(1.0); }
+    , &log.writer));
+    try testing.expect(std.mem.startsWith(u8, log.written(),
+        \\2:16: `nonsense` is not anything this shader declared
+        \\        position = nonsense;
+        \\                   ^
+        \\
+    ));
+}
+
+test "a log with no room left loses the message rather than the compile" {
+    var buffer: [8]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try testing.expectError(shader.Error.CompileFailed, shader.compile(testing.allocator, "vertex { position = ; }", &writer));
+}
+
+test "messages are kept as data too" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const found = try shader.problems(testing.allocator, arena.allocator(), "vertex {\n  position = nonsense;\n}\n");
+    try testing.expect(found.len >= 1);
+    try testing.expectEqual(@as(u32, 2), found[0].line);
+    try testing.expectEqual(@as(u32, 14), found[0].column);
+    try testing.expectEqualStrings("`nonsense` is not anything this shader declared", found[0].message);
+    try testing.expectEqual(@as(usize, 0), (try shader.problems(testing.allocator, arena.allocator(), sprites)).len);
+}

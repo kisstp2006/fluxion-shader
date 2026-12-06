@@ -293,7 +293,7 @@ test "the two set numbers are the layout's, and nothing else moves" {
     try testing.expectEqual(@as(u32, 3), module.binding.uniform_set);
 }
 
-test "every field of every block has the offset sema computed" {
+test "every field of every block has the offset the checker computed" {
     for (corpus.all) |entry| {
         var module = try compileSpirv(entry.source, spirv_only);
         defer module.deinit();
@@ -608,7 +608,7 @@ test "a constant that refers to itself is refused rather than looped on" {
 }
 
 // -------------------------------------------------------------------------
-// The two rules `sema` gained because SPIR-V could not lower without them
+// The two rules the checker gained because SPIR-V could not lower without them
 // -------------------------------------------------------------------------
 
 fn expectRefused(source: []const u8, wanted: []const u8) !void {
@@ -699,70 +699,6 @@ test "asking for everything gives everything, and the words are the words asked 
     try testing.expect(all.glsl.vertex.len > 0);
     try testing.expectEqualSlices(u32, alone.output(.spirv_vulkan).words.fragment, all.output(.spirv_vulkan).words.fragment);
 }
-
-fn shout(program: *const shader.ast.Program, stage: shader.sema.Where, w: *std.Io.Writer) std.Io.Writer.Error!void {
-    try w.print("// {t}: {d} attributes\n", .{ stage, program.attributes.len });
-}
-
-fn tally(gpa: std.mem.Allocator, request: *shader.target.Request) shader.target.EmitError![]u32 {
-    const out = try gpa.alloc(u32, 3);
-    out[0] = @intCast(request.program.attributes.len);
-    out[1] = @backingInt(request.stage);
-    out[2] = request.binding.texture_set;
-    return out;
-}
-
-fn refuse(_: std.mem.Allocator, request: *shader.target.Request) shader.target.EmitError![]u32 {
-    request.reason = "it is just a test";
-    return error.Unsupported;
-}
-
-test "a program adds a target to the table without touching the library" {
-    const table = shader.target.builtin_targets ++ [_]shader.Target{
-        .{ .name = "shout", .family = .glsl, .emit = .{ .text = shout } },
-        .{ .name = "tally", .family = .spirv, .emit = .{ .words = tally } },
-        .{ .name = "refuse", .family = .hlsl, .emit = .{ .words = refuse } },
-    };
-    const shout_id = comptime shader.target.idOf(&table, "shout");
-    const tally_id = comptime shader.target.idOf(&table, "tally");
-    const refuse_id = comptime shader.target.idOf(&table, "refuse");
-    try testing.expectEqual(@as(u8, 4), @backingInt(shout_id));
-    try testing.expectEqual(shader.target.OutputKind.text, table[@backingInt(shout_id)].kind());
-    try testing.expectEqual(shader.target.OutputKind.words, table[@backingInt(tally_id)].kind());
-
-    var log: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer log.deinit();
-    var module = try shader.compileWith(testing.allocator, corpus.sprites, &log.writer, .{
-        .table = &table,
-        .targets = .of(&.{ .glsl_330, shout_id, tally_id, .spirv_vulkan }),
-        .binding = .{ .texture_set = 9 },
-    });
-    defer module.deinit();
-
-    // Its text, in both stages, and its words.
-    try testing.expectEqualStrings("// vertex: 3 attributes\n", module.output(shout_id).text.vertex);
-    try testing.expectEqualStrings("// fragment: 3 attributes\n", module.output(shout_id).text.fragment);
-    try testing.expectEqualSlices(u32, &.{ 3, 0, 9 }, module.output(tally_id).words.vertex);
-    try testing.expectEqualSlices(u32, &.{ 3, 1, 9 }, module.output(tally_id).words.fragment);
-    // The shipped rows still work beside it, and the ones not asked for did
-    // not run.
-    try testing.expect(module.glsl.vertex.len > 0);
-    try testing.expect(module.output(.spirv_vulkan).words.vertex.len > 5);
-    try testing.expectEqual(std.meta.Tag(shader.Output).none, std.meta.activeTag(module.output(refuse_id)));
-    try testing.expectEqual(std.meta.Tag(shader.Output).none, std.meta.activeTag(module.output(.hlsl_50)));
-
-    // A row that cannot do a shader says so, in the log, and the compile
-    // fails as a mistake in the source would.
-    var failing_log: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer failing_log.deinit();
-    try testing.expectError(shader.Error.CompileFailed, shader.compileWith(testing.allocator, corpus.sprites, &failing_log.writer, .{
-        .table = &table,
-        .targets = .of(&.{refuse_id}),
-    }));
-    try testing.expect(std.mem.find(u8, failing_log.written(), "the refuse target cannot express this shader") != null);
-    try testing.expect(std.mem.find(u8, failing_log.written(), "it is just a test") != null);
-}
-
 // -------------------------------------------------------------------------
 // The validators
 // -------------------------------------------------------------------------

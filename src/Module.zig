@@ -34,6 +34,7 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const target = @import("target.zig");
+const c = @import("c_api");
 
 const Module = @This();
 
@@ -126,6 +127,9 @@ pub const Texture = struct {
 };
 
 arena: std.heap.ArenaAllocator,
+/// The C core's module, which every slice here points into but the ones
+/// made on demand. Given back by `deinit`.
+handle: ?*const c.fx_shader_module = null,
 /// GLSL 3.30 core, for desktop OpenGL. Empty when `target.Id.glsl_330` was
 /// not asked for.
 glsl: Sources,
@@ -158,6 +162,7 @@ block_names: ?[]const [:0]const u8 = null,
 texture_names: ?[]const [:0]const u8 = null,
 
 pub fn deinit(self: *Module) void {
+    c.fx_shader_free(self.handle);
     self.arena.deinit();
     self.* = undefined;
 }

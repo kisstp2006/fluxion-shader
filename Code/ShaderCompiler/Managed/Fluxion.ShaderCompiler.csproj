@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>Fluxion.ShaderCompiler</PackageId>
+    <Version>0.2.1</Version>
+    <Description>C# API for the Fluxion Shader C core: one shader source to GLSL, GLSL ES, HLSL and SPIR-V.</Description>
+    <!-- Where the shared library is: `zig build native` puts it in zig-out/bin (Windows) or zig-out/lib. -->
+    <FluxionShaderNativeDir Condition="'$(FluxionShaderNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../zig-out/bin</FluxionShaderNativeDir>
+    <FluxionShaderNativeDir Condition="'$(FluxionShaderNativeDir)' == ''">$(MSBuildThisFileDirectory)../../../zig-out/lib</FluxionShaderNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(FluxionShaderNativeDir)/*fluxion_shader.so;$(FluxionShaderNativeDir)/*fluxion_shader.dylib;$(FluxionShaderNativeDir)/*fluxion_shader.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

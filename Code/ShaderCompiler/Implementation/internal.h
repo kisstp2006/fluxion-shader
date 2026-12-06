@@ -1,0 +1,267 @@
+/* SPDX-License-Identifier: BSL-1.0 */
+/* What the parts of the C core share: memory, the tree, the context. Not
+   installed; include/fluxion_shader.h is the API. */
+#ifndef FX_SHADER_INTERNAL_H
+#define FX_SHADER_INTERNAL_H
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../fluxion_shader.h"
+#include "fluxion_text.h"
+
+/* ------------------------------------------------------------------ memory */
+
+/* Bump allocation from chunks the caller's realloc hands out. A failed
+   request sets `failed` and returns null; whoever asked stops. */
+typedef struct Chunk { struct Chunk *next; size_t size; } Chunk;
+typedef struct Arena {
+    const fx_shader_allocator *alloc;
+    Chunk *chunks;
+    char *at, *end;
+    bool failed;
+} Arena;
+
+void *arena_grab(Arena *a, size_t size); /* the slow path: a new chunk */
+static inline void *arena_alloc(Arena *a, size_t size) {
+    size = (size + 7) & ~(size_t)7;
+    if ((size_t)(a->end - a->at) >= size) {
+        void *p = a->at;
+        a->at += size;
+        return p;
+    }
+    return arena_grab(a, size);
+}
+void arena_free_all(Arena *a);
+void *arena_dup(Arena *a, const void *p, size_t size);
+
+/* A growable array in an arena: `items` of `n`, room for `cap`. */
+typedef struct Vec { void *items; uint32_t n, cap; } Vec;
+bool vec_grow(Arena *a, Vec *v, size_t elem, uint32_t want);
+#define VEC_PUSH(arena, v, T) \
+    (((v)->n < (v)->cap || vec_grow((arena), (v), sizeof(T), (v)->n + 1)) ? &((T *)(v)->items)[(v)->n++] : (T *)0)
+
+/* Bytes, for the text targets and the log. */
+typedef struct Buf { char *p; size_t n, cap; Arena *arena; } Buf;
+bool buf_reserve(Buf *b, size_t more);
+static inline void put_bytes(Buf *b, const char *s, size_t n) {
+    if (b->cap - b->n < n && !buf_reserve(b, n)) return;
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+}
+static inline void put_c(Buf *b, char c) {
+    if (b->n == b->cap && !buf_reserve(b, 1)) return;
+    b->p[b->n++] = c;
+}
+/* No strlen: the static core has no C library to take it from. */
+static inline void put(Buf *b, const char *s) {
+    while (*s) put_c(b, *s++);
+}
+void put_u(Buf *b, uint64_t v);
+
+static inline bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+/* A piece of the source. */
+typedef struct Str { const char *p; uint32_t n; } Str;
+static inline bool str_eq(Str a, Str b) { return a.n == b.n && memcmp(a.p, b.p, a.n) == 0; }
+static inline bool str_is(Str a, const char *z) {
+    for (uint32_t i = 0; i < a.n; i++)
+        if (!z[i] || z[i] != a.p[i]) return false;
+    return z[a.n] == 0;
+}
+static inline void put_str(Buf *b, Str s) { put_bytes(b, s.p, s.n); }
+
+/* ------------------------------------------------------------------- types */
+
+enum {
+    T_VOID, T_BOOL, T_INT, T_FLOAT, T_VEC2, T_VEC3, T_VEC4, T_MAT2, T_MAT3, T_MAT4, T_UINT,
+    T_IVEC2, T_IVEC3, T_IVEC4, T_UVEC2, T_UVEC3, T_UVEC4,
+    T_TEXTURE2D, T_TEXTURE2D_SHADOW, T_TEXTURE3D, T_TEXTURE2D_ARRAY, T_TEXTURE_CUBE,
+    T_COUNT
+};
+extern const char *const type_name[T_COUNT];  /* as the source spells it */
+extern const char *const type_glsl[T_COUNT];
+extern const char *const type_hlsl[T_COUNT];
+int type_from_name(Str s); /* -1 for none */
+bool ty_scalar(int t);
+bool ty_vector(int t);     /* of floats */
+bool ty_ivector(int t);    /* of whole numbers */
+bool ty_integer(int t);
+bool ty_any_vector(int t);
+bool ty_matrix(int t);
+bool ty_texture(int t);
+bool ty_numeric(int t);
+int ty_base(int t);        /* the scalar it is made of */
+int ty_vector_of(int base, uint32_t width); /* -1 for none */
+uint32_t ty_components(int t);
+uint32_t ty_dimension(int t);
+int ty_coordinate(int t);
+uint32_t ty_size_in_block(int t);
+uint32_t ty_align_in_block(int t);
+static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
+
+/* ------------------------------------------------------------------ tokens */
+
+enum {
+    K_L_PAREN, K_R_PAREN, K_L_BRACE, K_R_BRACE, K_L_BRACKET, K_R_BRACKET, K_COMMA, K_SEMICOLON, K_COLON,
+    K_DOT, K_QUESTION, K_PLUS, K_MINUS, K_STAR, K_SLASH, K_PERCENT, K_PLUS_EQUAL, K_MINUS_EQUAL,
+    K_STAR_EQUAL, K_SLASH_EQUAL, K_EQUAL, K_EQUAL_EQUAL, K_BANG, K_BANG_EQUAL, K_LESS, K_LESS_EQUAL,
+    K_GREATER, K_GREATER_EQUAL, K_AND_AND, K_OR_OR, K_AMP, K_PIPE, K_CARET, K_TILDE, K_LESS_LESS,
+    K_GREATER_GREATER, K_AMP_EQUAL, K_PIPE_EQUAL, K_CARET_EQUAL, K_LESS_LESS_EQUAL, K_GREATER_GREATER_EQUAL,
+    K_IDENTIFIER, K_NUMBER,
+    K_ATTRIBUTE, K_VARYING, K_UNIFORM, K_CONST, K_PRIVATE, K_VERTEX, K_FRAGMENT, K_IF, K_ELSE, K_FOR,
+    K_WHILE, K_RETURN, K_DISCARD, K_TRUE, K_FALSE,
+    K_EOF
+};
+extern const char *const token_describe[K_EOF + 1];
+
+/* --------------------------------------------------------------- builtins */
+
+enum {
+    B_SAMPLE, B_SAMPLE_LEVEL, B_SAMPLE_BIAS, B_SAMPLE_COMPARE, B_TEXEL_FETCH, B_TEXTURE_SIZE,
+    B_ABS, B_FLOOR, B_CEIL, B_FRACT, B_SQRT, B_INVERSESQRT, B_SIN, B_COS, B_TAN, B_ASIN, B_ACOS, B_ATAN,
+    B_EXP, B_LOG, B_EXP2, B_LOG2, B_SIGN, B_NORMALIZE, B_SATURATE, B_DDX, B_DDY,
+    B_MIN, B_MAX, B_POW, B_MOD, B_STEP, B_ATAN2, B_REFLECT, B_CLAMP, B_MIX, B_SMOOTHSTEP,
+    B_LENGTH, B_DISTANCE, B_DOT, B_CROSS, B_TRANSPOSE,
+    B_COUNT
+};
+/* How the arguments decide the result. */
+enum { TY_COMPONENTWISE, TY_UNIFORM_WIDTH, TY_REDUCE, TY_CROSS, TY_SAMPLE, TY_SAMPLE_LEVEL, TY_SAMPLE_COMPARE, TY_TEXEL_FETCH, TY_TEXTURE_SIZE, TY_MATRIX };
+/* How SPIR-V writes one: a GLSL.std.450 instruction, one by arity, a core
+   opcode, or a short program of the emitter's. */
+enum { L_EXT, L_EXT_BY_ARITY, L_CORE, L_RECIPE };
+typedef struct Builtin {
+    const char *name;
+    uint8_t min_args, max_args, typing;
+    /* A text column: null for the source's own name, a name, or a template
+       when it has `{`; `glsl2`/`hlsl2` is the name for two arguments. */
+    const char *glsl, *hlsl, *hlsl2;
+    uint8_t lower, widen, clamp01;
+    uint16_t spirv, spirv2;
+} Builtin;
+extern const Builtin builtins[B_COUNT];
+int builtin_find(Str name); /* -1 for none */
+
+/* ------------------------------------------------------------------- tree */
+
+enum { E_NUMBER, E_BOOL, E_NAME, E_FIELD, E_CALL, E_INDEX, E_UNARY, E_BINARY, E_TERNARY };
+enum { U_NEGATE, U_NOT, U_BIT_NOT };
+enum {
+    O_ADD, O_SUB, O_MUL, O_DIV, O_REM, O_LT, O_LE, O_GT, O_GE, O_EQ, O_NE, O_AND, O_OR,
+    O_BIT_AND, O_BIT_OR, O_BIT_XOR, O_SHL, O_SHR
+};
+/* `=`, then the compound ones, each the binary operator it stands for + 1. */
+enum { A_SET = 0 };
+enum {
+    BIND_LOCAL, BIND_ATTRIBUTE, BIND_VARYING, BIND_UNIFORM_FIELD, BIND_TEXTURE, BIND_CONSTANT, BIND_PRIVATE,
+    BIND_POSITION, BIND_TARGET, BIND_VERTEX_INDEX, BIND_INSTANCE_INDEX, BIND_FRAG_DEPTH, BIND_FRAG_COORD,
+    BIND_FRONT_FACING
+};
+enum { CALL_UNRESOLVED, CALL_BUILTIN, CALL_CONSTRUCT, CALL_USER };
+
+typedef struct Expr Expr;
+struct Expr {
+    uint8_t kind, ty, op;
+    bool is_float, is_unsigned, value; /* a number's; a boolean's */
+    uint8_t bind, call;                /* a name's binding; a call's target */
+    uint32_t offset;
+    uint32_t a, b;                     /* the binding's or the call's index (and a field's) */
+    Str text;                          /* a number's bytes, a name, a field, a callee */
+    Expr *x, *y, *z;                   /* operands, base and index, cond/then/other */
+    Expr **args;
+    uint32_t nargs;
+};
+
+typedef struct Stmt Stmt;
+typedef struct Body { Stmt *items; uint32_t n; } Body;
+typedef struct Declare { uint8_t ty; Str name; Expr *value; } Declare;
+typedef struct Assign { Expr *target; uint8_t op; Expr *value; } Assign;
+enum { S_DECLARE, S_ASSIGN, S_EXPRESSION, S_CONDITIONAL, S_LOOP, S_WHILE, S_RETURN, S_DISCARD, S_BLOCK };
+enum { UNROLL_AUTO, UNROLL_YES, UNROLL_NO };
+struct Stmt {
+    uint8_t kind, unroll;
+    bool has_init, has_step, has_else;
+    uint32_t offset;
+    Declare decl;  /* a declaration; a `for`'s counter */
+    Assign assign; /* an assignment; a `for`'s step */
+    Expr *expr;    /* a bare call; a condition; what is returned */
+    Body body;     /* a block, `then`, a loop's body */
+    Body other;    /* `else` */
+};
+
+typedef struct Global { Str name; uint8_t ty; uint32_t slot, offset; } Global; /* attribute (slot: location), varying, texture, private, parameter */
+typedef struct Field {
+    Str name;
+    uint8_t ty;
+    uint32_t count, byte_offset, offset;
+    Expr *def;
+    float *values;
+    uint32_t nvalues;
+} Field;
+typedef struct Block { Str name; uint32_t slot, size, offset; Field *fields; uint32_t nfields; } Block;
+typedef struct Constant { Str name; uint8_t ty; Expr *value; uint32_t offset; } Constant;
+typedef struct Function { Str name; uint8_t returns; Global *params; uint32_t nparams; Body body; uint32_t offset; } Function;
+typedef struct Stage { Body body; uint32_t offset; bool present; } Stage;
+
+typedef struct Program {
+    Global *attributes, *varyings, *textures, *privates;
+    Block *blocks;
+    Constant *constants;
+    Function *functions;
+    uint32_t nattributes, nvaryings, ntextures, nprivates, nblocks, nconstants, nfunctions;
+    Stage vertex, fragment;
+    bool depth_only;
+} Program;
+
+/* ---------------------------------------------------------------- compile */
+
+enum { WHERE_VERTEX, WHERE_FRAGMENT, WHERE_FUNCTION };
+
+/* As fx_shader_token is, so the API hands the lexer its caller's array. */
+typedef struct Token { uint32_t kind, offset, len; } Token;
+
+typedef struct Ctx {
+    const char *src;
+    uint32_t len;
+    Arena *scratch;   /* the tree, and every emitter's work */
+    Arena *keep;      /* what the module hands back */
+    Buf log;          /* in `keep` */
+    Vec problems;     /* fx_shader_problem, in `scratch` until copied */
+    uint32_t count;   /* messages reported */
+    bool oom;
+} Ctx;
+
+void report(Ctx *c, uint32_t offset, const char *fmt, ...);
+static inline bool oom(Ctx *c) { return c->oom || c->scratch->failed || c->keep->failed; }
+
+/* How many tokens the source is, ending with an eof, of which the first
+   `cap` go to `out`; 0 and *where on a mistake, *what one of FX_SHADER_LEX_*. */
+uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what);
+bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out);
+void check(Ctx *c, Program *p); /* reports; c->count says how it went */
+bool writes_to(const Body *b, int binding);
+
+/* The text targets' shared walk: one writer, GLSL's or HLSL's. */
+typedef struct E { const Program *p; Buf *w; int stage; bool hlsl; uint32_t depth; } E;
+void text_put_n(Buf *w, int n, ...);
+#define PUT(w, ...) text_put_n((w), (int)(sizeof((const char *[]){ __VA_ARGS__ }) / sizeof(const char *)), __VA_ARGS__)
+const char *text_precision(int t);
+void text_body(E *e, Body b);
+void text_declarations(E *e, const char *constant, const char *private_); /* constants, then privates */
+void text_functions(E *e);                                                 /* prototypes, then bodies */
+
+void emit_glsl(const Program *p, int stage, bool es, Buf *out);
+void emit_hlsl(const Program *p, int stage, Buf *out);
+/* One stage's words, or null with *reason when SPIR-V cannot say it. */
+typedef struct Spirv Spirv; /* what one compile keeps between stages */
+const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, uint32_t uniform_set,
+                           uint32_t texture_set, bool names, size_t *count, const char **reason);
+
+/* Numbers as the source writes them. */
+bool parse_f32(Str s, float *out);
+bool parse_u32(Str s, unsigned base, uint32_t *out);
+
+#endif

@@ -52,13 +52,12 @@
 //! emitted, so a mistake is a message with a line and a column on it rather
 //! than something a driver says later in a language the author did not write.
 //!
-//! **The outputs are a table, and so are the builtins.** What a checked tree
-//! can be written out as is a list of rows - see `target` - and what a
-//! builtin is called in each of them is a row of another - see `builtins`. A
-//! new output is a new row of the first, read against a column of the second;
-//! neither is a `switch` to find and extend in five files.
-//! `compileWith` runs the rows it is asked for and `Module.output` hands back
-//! what each wrote, as text or as binary words:
+//! **The compiler is C.** The lexer, the parser, the checker and the four
+//! emitters are the C core in `Code/ShaderCompiler` - which the C3 module and
+//! the C# binding are too, so every language writes the same bytes for the
+//! same source - and this module is the Zig API over it. `compileWith`
+//! writes the targets it is asked for and `Module.output` hands back what
+//! each wrote, as text or as binary words:
 //!
 //! ```zig
 //! var module = try shader.compileWith(gpa, source, &log.writer, .{
@@ -72,7 +71,7 @@
 //! `Shader`, entry point `main`, and nothing that needs a later version or an
 //! extension. What `spirv` does with an attribute, a varying, a block and a
 //! texture is a pure function of its kind and its slot, and is written down in
-//! that module.
+//! the C core's `spirv.c`.
 //!
 //! **It does not have everything.** No arrays outside a uniform block, no
 //! structs, no integer vectors, no matrix literals, no compute stage. Most of those are left out
@@ -85,17 +84,18 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const c = @import("c_api");
 
 pub const ast = @import("ast.zig");
 pub const lex = @import("lex.zig");
-pub const parse = @import("parse.zig");
-pub const sema = @import("sema.zig");
-pub const builtins = @import("builtins.zig");
 pub const glsl = @import("glsl.zig");
-pub const hlsl = @import("hlsl.zig");
-pub const spirv = @import("spirv.zig");
 pub const target = @import("target.zig");
-pub const Diagnostics = @import("diag.zig");
+/// SPIR-V's numbers, and a reader that checks a module's structure: for
+/// tests and tools that look inside `Module.spirv`.
+pub const spirv = struct {
+    pub const op = @import("spirv/op.zig");
+    pub const check = @import("spirv/check.zig");
+};
 /// What an editor asks of a shader being written. See `service`.
 pub const service = @import("service.zig");
 
@@ -105,7 +105,7 @@ pub const Module = @import("Module.zig");
 /// Every type the language has. See `ast`.
 pub const Type = ast.Type;
 
-/// The functions it brings with it. See `ast` and `builtins`.
+/// The functions it brings with it. See `ast`.
 pub const Builtin = ast.Builtin;
 
 pub const Attribute = Module.Attribute;
@@ -116,8 +116,6 @@ pub const Sources = Module.Sources;
 pub const Words = Module.Words;
 pub const Output = Module.Output;
 
-/// One row of the table of outputs. See `target`.
-pub const Target = target.Target;
 /// What `compileWith` is asked for: which targets, and how SPIR-V is laid out.
 pub const Options = target.Options;
 /// Where SPIR-V puts uniform blocks and textures. See `target.BindingLayout`.
@@ -154,66 +152,84 @@ pub fn compile(gpa: Allocator, source: []const u8, log: *std.Io.Writer) Error!Mo
 /// defer module.deinit();
 /// ```
 ///
-/// A target whose emitter cannot express the shader - SPIR-V has no
-/// recursion, for one - fails the compile with a line in the log naming the
-/// target and why, exactly as a mistake in the source would.
+/// A target that cannot express the shader - SPIR-V has no recursion, for
+/// one - fails the compile with a line in the log naming the target and why,
+/// exactly as a mistake in the source would.
 pub fn compileWith(
     gpa: Allocator,
     source: []const u8,
     log: *std.Io.Writer,
     options: Options,
 ) Error!Module {
-    // Two arenas: one for the tokens and the tree, which nothing outside
-    // this call ever sees, and one for what comes back.
-    var scratch: std.heap.ArenaAllocator = .init(gpa);
-    defer scratch.deinit();
     var owned: std.heap.ArenaAllocator = .init(gpa);
     errdefer owned.deinit();
-
-    const work = scratch.allocator();
     const keep = owned.allocator();
-    var diagnostics: Diagnostics = .init(source, log);
-    var program = try frontWith(work, source, &diagnostics, options.depth_only);
+    // The C core allocates through this until the module is freed, so it
+    // lives in the module's arena.
+    const allocator = try keep.create(Allocator);
+    allocator.* = gpa;
+    const handle = try run(allocator, source, .{
+        .targets = @truncate(options.targets.bits & c.FX_SHADER_ALL_TARGETS),
+        .uniform_set = options.binding.uniform_set,
+        .texture_set = options.binding.texture_set,
+        .debug_names = @intFromBool(options.debug_names),
+        .depth_only = @intFromBool(options.depth_only),
+    });
+    errdefer c.fx_shader_free(handle);
+    const m = handle.*;
+    // A writer that has run out of room has nothing more to say, and losing
+    // a message is not a reason to fail a compile that was already failing.
+    log.writeAll(m.log.ptr[0..m.log.len]) catch {};
+    if (m.status != c.FX_SHADER_OK) return error.CompileFailed;
 
-    // The table has to start with the shipped rows: `Module.glsl` and the
-    // other two are read out of them by position.
-    std.debug.assert(options.table.len <= target.Set.capacity);
-    std.debug.assert(options.table.len >= target.builtin_targets.len);
-    for (target.builtin_targets, options.table[0..target.builtin_targets.len]) |shipped, given| {
-        std.debug.assert(std.mem.eql(u8, shipped.name, given.name));
+    const outputs = try keep.alloc(Output, target.count);
+    for (outputs, m.outputs) |*slot, o| slot.* = switch (o.kind) {
+        c.FX_SHADER_OUTPUT_TEXT => .{ .text = .{
+            .vertex = @as([*:0]const u8, @ptrCast(o.vertex.?))[0..o.vertex_length :0],
+            .fragment = @as([*:0]const u8, @ptrCast(o.fragment.?))[0..o.fragment_length :0],
+        } },
+        c.FX_SHADER_OUTPUT_WORDS => .{ .words = .{
+            .vertex = @as([*]const u32, @ptrCast(@alignCast(o.vertex.?)))[0..o.vertex_length],
+            .fragment = @as([*]const u32, @ptrCast(@alignCast(o.fragment.?)))[0..o.fragment_length],
+        } },
+        else => .none,
+    };
+
+    const attributes = try keep.alloc(Attribute, m.attribute_count);
+    for (attributes, m.attributes[0..m.attribute_count]) |*a, from| a.* = .{
+        .name = string(from.name),
+        .ty = @fromBackingInt(@intCast(from.type)),
+        .location = from.location,
+    };
+    const blocks = try keep.alloc(Block, m.block_count);
+    for (blocks, m.blocks[0..m.block_count]) |*b, from| {
+        const fields = try keep.alloc(Field, from.field_count);
+        for (fields, from.fields[0..from.field_count]) |*f, field| f.* = .{
+            .name = string(field.name),
+            .ty = @fromBackingInt(@intCast(field.type)),
+            .count = field.count,
+            .offset = field.offset,
+            .default = if (field.defaults) |d| d[0..field.default_count] else null,
+        };
+        b.* = .{ .name = string(from.name), .slot = from.slot, .size = from.size, .fields = fields };
     }
+    const textures = try keep.alloc(Texture, m.texture_count);
+    for (textures, m.textures[0..m.texture_count]) |*t, from| t.* = .{
+        .name = string(from.name),
+        .slot = from.slot,
+        .shadow = from.type == c.FX_SHADER_TEXTURE2D_SHADOW,
+        .volume = from.type == c.FX_SHADER_TEXTURE3D,
+        .layered = from.type == c.FX_SHADER_TEXTURE2D_ARRAY,
+    };
 
-    // Every allocation happens before the arena is handed over, because
-    // handing it over copies the bookkeeping that says what to free.
-    const outputs = try keep.alloc(Module.Output, options.table.len);
-    @memset(outputs, .none);
-    for (options.table, outputs, 0..) |row, *slot, index| {
-        if (!options.targets.contains(@fromBackingInt(@intCast(index)))) continue;
-        switch (row.emit) {
-            .text => |emitter| slot.* = .{ .text = .{
-                .vertex = try emitText(keep, emitter, &program, .vertex),
-                .fragment = try emitText(keep, emitter, &program, .fragment),
-            } },
-            .words => |emitter| {
-                const vertex = try emitWords(work, keep, emitter, row.name, &program, .vertex, options, log);
-                const fragment = try emitWords(work, keep, emitter, row.name, &program, .fragment, options, log);
-                slot.* = .{ .words = .{ .vertex = vertex, .fragment = fragment } };
-            },
-        }
-    }
-    const attributes = try attributesOf(keep, &program);
-    const blocks = try blocksOf(keep, &program);
-    const textures = try texturesOf(keep, &program);
-
+    const none: Sources = .{ .vertex = "", .fragment = "" };
     return .{
         .arena = owned,
-        .glsl = textOf(outputs, .glsl_330),
-        .glsl_es = textOf(outputs, .glsl_es_300),
-        .hlsl = textOf(outputs, .hlsl_50),
-        .spirv = switch (outputs[@backingInt(target.Id.spirv_vulkan)]) {
-            .words => |words| words,
-            else => .{ .vertex = &.{}, .fragment = &.{} },
-        },
+        .handle = handle,
+        .glsl = if (outputs[0] == .text) outputs[0].text else none,
+        .glsl_es = if (outputs[1] == .text) outputs[1].text else none,
+        .hlsl = if (outputs[2] == .text) outputs[2].text else none,
+        .spirv = if (outputs[3] == .words) outputs[3].words else .{ .vertex = &.{}, .fragment = &.{} },
         .outputs = outputs,
         .binding = options.binding,
         .depth_only = options.depth_only,
@@ -223,153 +239,67 @@ pub fn compileWith(
     };
 }
 
-/// The source read and checked: tokens, a tree, and the tree's types. What
-/// is wrong goes to `diagnostics`, and is `error.CompileFailed`.
-pub fn front(work: Allocator, source: []const u8, diagnostics: *Diagnostics) Error!ast.Program {
-    return frontWith(work, source, diagnostics, false);
-}
-
-/// `front`, for a fragment stage that gives a colour or, with `depth_only`,
-/// none.
-pub fn frontWith(work: Allocator, source: []const u8, diagnostics: *Diagnostics, depth_only: bool) Error!ast.Program {
-    var failure: lex.Failure = undefined;
-    const tokens = lex.tokenize(work, source, &failure) catch |err| switch (err) {
+/// What is wrong with `source`, each message as data: the source checked
+/// and nothing written. In memory from `arena`.
+pub fn problems(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.Error![]const service.Problem {
+    const handle = run(&gpa, source, .{ .targets = 0, .uniform_set = 0, .texture_set = 1, .debug_names = 0, .depth_only = 0 }) catch |err| switch (err) {
+        error.CompileFailed => unreachable,
         error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            diagnostics.report(failure.offset, "{s}", .{switch (failure.err) {
-                error.UnexpectedByte => "this is not part of anything the language has",
-                error.MalformedNumber => "this is not a number",
-                error.UnterminatedComment => "this comment reaches the end of the source",
-            }});
-            return error.CompileFailed;
-        },
     };
-
-    var program = parse.parse(work, tokens, diagnostics) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ParseFailed => return error.CompileFailed,
+    defer c.fx_shader_free(handle);
+    const out = try arena.alloc(service.Problem, handle.problem_count);
+    for (out, handle.problems[0..handle.problem_count]) |*p, from| p.* = .{
+        .offset = from.offset,
+        .line = from.line,
+        .column = from.column,
+        .message = try arena.dupe(u8, string(from.message)),
     };
-    program.depth_only = depth_only;
-
-    sema.check(work, &program, diagnostics) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.CheckFailed => return error.CompileFailed,
-    };
-    return program;
-}
-
-/// What a text target wrote, or two empty sources when it was not asked for.
-fn textOf(outputs: []const Module.Output, id: target.Id) Module.Sources {
-    switch (outputs[@backingInt(id)]) {
-        .text => |sources| return sources,
-        else => return .{ .vertex = "", .fragment = "" },
-    }
-}
-
-fn emitText(
-    keep: Allocator,
-    emitter: Target.TextFn,
-    program: *const ast.Program,
-    stage: sema.Where,
-) Allocator.Error![:0]const u8 {
-    var out: std.Io.Writer.Allocating = .init(keep);
-    // The writer is over an arena, so the only thing that can go wrong is
-    // running out of memory, and that has its own name.
-    emitter(program, stage, &out.writer) catch |err| switch (err) {
-        error.WriteFailed => return error.OutOfMemory,
-    };
-    return out.toOwnedSliceSentinel(0);
-}
-
-/// One stage from a words emitter. The emitter works in `work`, which is
-/// thrown away, and what it returns is copied into `keep`: its scratch space
-/// is not the module's.
-fn emitWords(
-    work: Allocator,
-    keep: Allocator,
-    emitter: Target.WordsFn,
-    name: []const u8,
-    program: *const ast.Program,
-    stage: sema.Where,
-    options: Options,
-    log: *std.Io.Writer,
-) Error![]const u32 {
-    var request: target.Request = .{
-        .program = program,
-        .stage = stage,
-        .binding = options.binding,
-        .debug_names = options.debug_names,
-    };
-    const words = emitter(work, &request) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Unsupported => {
-            // Not a complaint about a line of the source, so no caret: it is
-            // about what the target can say.
-            log.print("the {s} target cannot express this shader ({t} stage): {s}\n", .{
-                name, stage, request.reason,
-            }) catch {};
-            return error.CompileFailed;
-        },
-    };
-    return keep.dupe(u32, words);
-}
-
-fn attributesOf(keep: Allocator, program: *const ast.Program) Allocator.Error![]const Module.Attribute {
-    const out = try keep.alloc(Module.Attribute, program.attributes.len);
-    for (program.attributes, out) |a, *entry| {
-        entry.* = .{ .name = try keep.dupe(u8, a.name), .ty = a.ty, .location = a.location };
-    }
     return out;
 }
 
-fn blocksOf(keep: Allocator, program: *const ast.Program) Allocator.Error![]const Module.Block {
-    const out = try keep.alloc(Module.Block, program.blocks.len);
-    for (program.blocks, out) |b, *entry| {
-        const fields = try keep.alloc(Module.Field, b.fields.len);
-        for (b.fields, fields) |field, *copy| {
-            copy.* = .{
-                .name = try keep.dupe(u8, field.name),
-                .ty = field.ty,
-                .count = field.count,
-                .offset = field.byte_offset,
-                .default = if (field.default != null) try keep.dupe(f32, field.default_values) else null,
-            };
+fn string(s: c.fx_shader_string) []const u8 {
+    return if (s.len == 0) "" else s.ptr[0..s.len];
+}
+
+/// One run of the C core, with `gpa` as its allocator: a module, or why not.
+fn run(gpa: *const Allocator, source: []const u8, options: c.fx_shader_options) Error!*const c.fx_shader_module {
+    const allocator: c.fx_shader_allocator = .{ .realloc_fn = realloc, .context = @constCast(gpa) };
+    var module: ?*const c.fx_shader_module = null;
+    return switch (c.fx_shader_compile(source.ptr, source.len, &options, &allocator, &module)) {
+        c.FX_SHADER_OK, c.FX_SHADER_COMPILE_FAILED => module.?,
+        else => error.OutOfMemory,
+    };
+}
+
+/// The C core's allocator, made of a Zig one: sixteen-aligned, sized on free.
+fn realloc(context: ?*anyopaque, ptr: ?*anyopaque, old_size: usize, new_size: usize) callconv(.c) ?*anyopaque {
+    const gpa: *const Allocator = @ptrCast(@alignCast(context.?));
+    const alignment: std.mem.Alignment = .@"16";
+    if (ptr) |p| {
+        const old: [*]u8 = @ptrCast(p);
+        if (new_size == 0) {
+            gpa.rawFree(old[0..old_size], alignment, @returnAddress());
+            return null;
         }
-        entry.* = .{
-            .name = try keep.dupe(u8, b.name),
-            .slot = b.slot,
-            .size = b.size,
-            .fields = fields,
-        };
+        const grown = gpa.rawAlloc(new_size, alignment, @returnAddress()) orelse return null;
+        @memcpy(grown[0..@min(old_size, new_size)], old[0..@min(old_size, new_size)]);
+        gpa.rawFree(old[0..old_size], alignment, @returnAddress());
+        return grown;
     }
-    return out;
-}
-
-fn texturesOf(keep: Allocator, program: *const ast.Program) Allocator.Error![]const Module.Texture {
-    const out = try keep.alloc(Module.Texture, program.textures.len);
-    for (program.textures, out) |t, *entry| {
-        entry.* = .{ .name = try keep.dupe(u8, t.name), .slot = t.slot, .shadow = t.ty == .texture2d_shadow, .volume = t.ty == .texture3d, .layered = t.ty == .texture2d_array };
-    }
-    return out;
+    if (new_size == 0) return null;
+    return gpa.rawAlloc(new_size, alignment, @returnAddress());
 }
 
 test {
     _ = ast;
     _ = lex;
-    _ = parse;
-    _ = sema;
-    _ = service;
-    _ = builtins;
     _ = glsl;
-    _ = hlsl;
-    _ = spirv;
+    _ = service;
     _ = target;
-    _ = Diagnostics;
     _ = Module;
-    _ = @import("spirv/op.zig");
+    _ = spirv.op;
     _ = @import("compile_test.zig");
     _ = @import("golden_test.zig");
-    _ = @import("spirv/Builder.zig");
-    _ = @import("spirv/check.zig");
+    _ = spirv.check;
     _ = @import("spirv_test.zig");
 }
