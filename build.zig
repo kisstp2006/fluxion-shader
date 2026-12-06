@@ -88,6 +88,7 @@ fn zigModule(
         .optimize = optimize,
         .link_libc = false,
     });
+    useFoundation(b, translate);
     const m = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -123,9 +124,10 @@ fn coreLibrary(
     // a diagnostic is printed at. Header only.
     m.addIncludePath(b.dependency("fluxion_text", .{}).path("Code/Foundation/Strings"));
     m.addIncludePath(b.path("Code/ShaderCompiler"));
+    useFoundation(b, m);
     m.addIncludePath(b.path("Code/ShaderCompiler/Implementation"));
     // What the C takes from the C library where it has none.
-    if (static or target.result.os.tag == .freestanding) m.addIncludePath(b.path("Code/ShaderCompiler/Implementation/freestanding"));
+    if (static or target.result.os.tag == .freestanding) m.addIncludePath(b.dependency("fluxion_foundation", .{}).path("Code/Foundation/Basics/freestanding"));
     m.addCSourceFiles(.{
         .root = b.path("Code/ShaderCompiler/Implementation"),
         .files = core_sources,
@@ -133,6 +135,7 @@ fn coreLibrary(
     });
     const lib = b.addLibrary(.{ .name = name, .linkage = linkage, .root_module = m });
     lib.installHeader(b.path("Code/ShaderCompiler/fluxion_shader.h"), "fluxion_shader.h");
+    lib.installHeader(b.dependency("fluxion_foundation", .{}).path("Code/Foundation/Basics/fluxion_basics.h"), "fluxion_basics.h");
     return lib;
 }
 
@@ -155,6 +158,7 @@ fn addNative(
     // zig build test-native: the C API from C.
     const c_test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     c_test_mod.addIncludePath(b.path("Code/ShaderCompiler"));
+    useFoundation(b, c_test_mod);
     c_test_mod.addCSourceFile(.{ .file = b.path("UnitTests/ShaderCompilerTest/shader_compiler_test.c"), .flags = c_flags });
     c_test_mod.linkLibrary(static);
     const c_test = b.addExecutable(.{ .name = "fluxion-shader-c-tests", .root_module = c_test_mod });
@@ -191,4 +195,12 @@ fn addNative(
     _ = c3_scratch.add("README", "c3c working directory");
     c3.setCwd(c3_scratch.getDirectory());
     b.step("test-c3", "Run the C3 module's tests").dependOn(&c3.step);
+}
+
+/// The Fluxion Foundation's headers: fluxion_basics.h, which the C header
+/// includes, and fluxion_test.h, which the C tests do.
+fn useFoundation(b: *std.Build, m: anytype) void {
+    const foundation = b.dependency("fluxion_foundation", .{});
+    m.addIncludePath(foundation.path("Code/Foundation/Basics"));
+    m.addIncludePath(foundation.path("Code/Foundation/Testing"));
 }
