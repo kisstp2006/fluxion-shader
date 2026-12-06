@@ -615,6 +615,7 @@ that looks right is not.
 ```bash
 zig build test                  # run the test suite (and the validators, if installed)
 zig build docs                  # generate API docs into zig-out/docs
+zig build bench                 # time lex, parse, check and each emitter (-- --out shader.json)
 ```
 
 and, in Fluxion Examples:
