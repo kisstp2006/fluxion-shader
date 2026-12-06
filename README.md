@@ -29,6 +29,8 @@ The Zig module, `src/`, is that core behind the API it has always had:
 | `Module` | What comes out: what every target wrote, and the numbers a pipeline is described with. |
 | `service` | What an editor asks of a shader being written. |
 
+The benchmark is in `Tools/Bench/` (`zig build bench`).
+
 ```zig
 const shader = @import("fluxion_shader");
 

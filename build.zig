@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
         .optimize = bench_optimize,
     });
     const bench_mod = b.createModule(.{
-        .root_source_file = b.path("bench/bench.zig"),
+        .root_source_file = b.path("Tools/Bench/bench.zig"),
         .target = target,
         .optimize = bench_optimize,
         .imports = &.{
