@@ -121,7 +121,7 @@ fn coreLibrary(
     });
     // fluxion-text: the cursor the lexer reads with, and the line and column
     // a diagnostic is printed at. Header only.
-    m.addIncludePath(b.dependency("fluxion_text", .{}).path("include"));
+    m.addIncludePath(b.dependency("fluxion_text", .{}).path("Code/Foundation/Strings"));
     m.addIncludePath(b.path("Code/ShaderCompiler"));
     m.addIncludePath(b.path("Code/ShaderCompiler/Implementation"));
     // What the C takes from the C library where it has none.

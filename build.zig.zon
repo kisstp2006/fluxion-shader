@@ -9,8 +9,8 @@
         // Header only, for the C core: the cursor the lexer reads with, and
         // the line-and-column a diagnostic is printed at.
         .fluxion_text = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-text#93c8deab7c1f7755e0f2ebf977724611d1de8d7c",
-            .hash = "fluxion_text-0.2.1-cIhfip_aBACNW1NUZj5g6N_1qg1PMqlfXpvH10Ellp9K",
+            .url = "git+https://github.com/kisstp2006/fluxion-text#0f355fa266d1527943169a9e86b4cae10e77462a",
+            .hash = "fluxion_text-0.2.1-cIhfijcsBQDIpVC8O2Q5qk2CUHSAhp2ZBttqbxh8RcfM",
         },
     },
     .paths = .{
