@@ -239,7 +239,7 @@ void report(Ctx *c, uint32_t offset, const char *fmt, ...) {
     Buf *b = &c->log;
     c->count++;
     size_t line, column;
-    fxt_location((const uint8_t *)c->src, c->len, offset, &line, &column);
+    fx_text_location((const uint8_t *)c->src, c->len, offset, &line, &column);
     if (c->count > 1) put_c(b, '\n');
     put_u(b, line);
     put_c(b, ':');

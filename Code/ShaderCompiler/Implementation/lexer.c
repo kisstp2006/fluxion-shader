@@ -16,14 +16,14 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
     for (;;) {
         /* Whitespace and the two kinds of comment. */
         for (;;) {
-            i = (uint32_t)fxt_skip_whitespace(s, len, i);
+            i = (uint32_t)fx_text_skip_whitespace(s, len, i);
             if (i + 1 < len && src[i] == '/' && src[i + 1] == '/') {
                 while (i < len && src[i] != '\n') i++;
                 continue;
             }
             if (i + 1 < len && src[i] == '/' && src[i + 1] == '*') {
                 size_t close;
-                if (!fxt_find_pos(s, len, i + 2, (const uint8_t *)"*/", 2, &close)) {
+                if (!fx_text_find_pos(s, len, i + 2, (const uint8_t *)"*/", 2, &close)) {
                     *where = i;
                     *what = FX_SHADER_LEX_UNTERMINATED_COMMENT;
                     return 0;
@@ -42,7 +42,7 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
         char c = src[i];
         if (is_alpha_(c)) {
             size_t end = i;
-            fxt_take_identifier(s, len, &end);
+            fx_text_take_identifier(s, len, &end);
             i = (uint32_t)end;
             t->kind = K_IDENTIFIER;
             Str word = { src + start, i - start };
