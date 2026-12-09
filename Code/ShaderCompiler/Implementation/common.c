@@ -286,9 +286,32 @@ const Builtin builtins[B_COUNT] = {
     NEW("wave_prefix_product", 1, 1, TY_WAVE_VALUE, "WavePrefixProduct"),
 };
 
+/* The builtins by the length of their names, then by their bytes, which is
+   the order builtin_find halves them in. A test looks every one up. */
+static const uint8_t builtins_by_name[] = {
+    B_ABS, B_COS, B_DDX, B_DDY, B_DOT, B_EXP, B_LOG, B_MAX, B_MIN, B_MIX, B_MOD, B_POW, B_SIN, B_TAN, B_ACOS, B_ASIN,
+    B_ATAN, B_CEIL, B_EXP2, B_LOG2, B_SIGN, B_SQRT, B_STEP, B_ATAN2, B_CLAMP, B_CROSS, B_FLOOR, B_FRACT, B_LENGTH,
+    B_SAMPLE, B_REFLECT, B_WAVE_OR, B_DISTANCE, B_SATURATE, B_WAVE_ALL, B_WAVE_AND, B_WAVE_ANY, B_WAVE_MAX,
+    B_WAVE_MIN, B_WAVE_SUM, B_WAVE_XOR, B_ATOMIC_OR, B_NORMALIZE, B_TRANSPOSE, B_ATOMIC_ADD, B_ATOMIC_AND,
+    B_ATOMIC_MAX, B_ATOMIC_MIN, B_ATOMIC_XOR, B_IMAGE_SIZE, B_SMOOTHSTEP, B_ALL_BARRIER, B_INVERSESQRT, B_SAMPLE_BIAS,
+    B_TEXEL_FETCH, B_WAVE_BALLOT, B_SAMPLE_LEVEL, B_TEXTURE_SIZE, B_WAVE_PRODUCT, B_BUFFER_LENGTH, B_DISPATCH_MESH,
+    B_GROUP_BARRIER, B_DEVICE_BARRIER, B_SAMPLE_COMPARE, B_WAVE_READ_LANE, B_ATOMIC_EXCHANGE, B_WAVE_COUNT_BITS,
+    B_WAVE_LANE_COUNT, B_WAVE_LANE_INDEX, B_WAVE_PREFIX_SUM, B_WAVE_READ_FIRST, B_SET_MESH_OUTPUTS,
+    B_WAVE_IS_FIRST_LANE, B_WAVE_PREFIX_PRODUCT, B_WAVE_PREFIX_COUNT_BITS, B_ATOMIC_COMPARE_EXCHANGE,
+};
+_Static_assert(sizeof builtins_by_name == B_COUNT, "every builtin is in builtins_by_name, once");
+
 int builtin_find(Str name) {
-    for (int b = 0; b < B_COUNT; b++)
-        if (builtins[b].length == name.n && str_is(name, builtins[b].name)) return b;
+    uint32_t low = 0, high = B_COUNT;
+    while (low < high) {
+        uint32_t middle = (low + high) / 2;
+        const Builtin *row = &builtins[builtins_by_name[middle]];
+        int order = (int)name.n - (int)row->length;
+        if (!order) order = memcmp(name.p, row->name, name.n);
+        if (!order) return builtins_by_name[middle];
+        if (order < 0) high = middle;
+        else low = middle + 1;
+    }
     return -1;
 }
 

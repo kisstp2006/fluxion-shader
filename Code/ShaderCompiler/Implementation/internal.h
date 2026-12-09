@@ -179,7 +179,7 @@ enum {
 enum { L_EXT, L_EXT_BY_ARITY, L_CORE, L_RECIPE };
 typedef struct Builtin {
     const char *name;
-    uint8_t length; /* of `name`, so a lookup passes over a row by a byte */
+    uint8_t length; /* of `name`: builtin_find orders by it first */
     uint8_t min_args, max_args, typing;
     /* A text column: null for the source's own name, a name, or a template
        when it has `{`; `glsl2`/`hlsl2` is the name for two arguments. */

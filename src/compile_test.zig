@@ -792,6 +792,13 @@ test "a name that is nothing is named" {
     , "`nonsense` is not anything this shader declared");
 }
 
+test "every builtin's name is the builtin's, and nothing else may be called it" {
+    inline for (comptime std.enums.values(shader.Builtin)) |builtin| {
+        try expectRefused("vertex { float " ++ @tagName(builtin) ++ " = 1.0; position = vec4(" ++ @tagName(builtin) ++
+            ", 0.0, 0.0, 1.0); }\nfragment { target = vec4(1.0); }", "`" ++ @tagName(builtin) ++ "` is a function this language brings with it");
+    }
+}
+
 test "the stages cannot reach into each other" {
     try expectRefused(
         \\attribute vec2 corner : 0;
