@@ -16,7 +16,32 @@ typedef struct S {
     uint8_t returns;
     bool *used_textures, *used_blocks, *written_varyings;
     bool indexing;
+    bool *used_buffers, *used_images;
+    bool writing;              /* what an `=` writes to is being read */
+    bool constant;             /* a constant's value is being read */
+    const Expr *whole;         /* the call that is a whole statement, or a declaration's or an `=`'s whole value */
+    const Expr *statement;     /* the call that is a whole statement */
+    uint32_t function;         /* the function being read, when `where` says one is */
+    uint8_t *needs;            /* per function, a bit per NEED_* */
+    uint32_t *needs_at;        /* per function and need, where it was first */
 } S;
+
+/* What only some stages have, which a function has if a stage that calls it
+   has it: a group of threads; and the neighbouring pixels a slope is taken
+   from. */
+enum { NEED_GROUP, NEED_DERIVATIVES, NEED_COUNT };
+
+/* What every target that writes a compute, task or mesh stage can run. */
+enum {
+    MAX_COMPUTE_THREADS = 1024,
+    MAX_COMPUTE_DEPTH = 64,
+    MAX_MESH_THREADS = 128,
+    MAX_MESH_VERTICES = 256,
+    MAX_MESH_PRIMITIVES = 256,
+    MAX_SHARED_BYTES = 32768,
+    MAX_MESH_SHARED_BYTES = 28672,
+    MAX_PAYLOAD_BYTES = 16384
+};
 
 #define R(offset, ...) report(s->c, (offset), __VA_ARGS__)
 #define G(t) type_glsl[t]
@@ -185,6 +210,82 @@ static void lay_out_block(S *s, Block *b, Seen *seen) {
     b->size = align_up(offset, 16);
 }
 
+static void use(S *s, int bit, uint32_t offset) {
+    Program *p = s->p;
+    if (p->uses & USES(bit)) return;
+    p->uses |= USES(bit);
+    p->uses_at[bit] = offset;
+}
+
+/* A value in shared memory or the payload: its bytes, an array's elements
+   each at a multiple of its alignment. */
+static uint32_t value_size(int ty, uint32_t count) {
+    uint32_t size = ty_size_in_block(ty);
+    return count ? align_up(size, ty_align_in_buffer(ty)) * count : size;
+}
+
+/* Numbers whose bytes HLSL's buffers and SPIR-V's lay out alike: no bool,
+   whose size the two disagree on, and no mat2 or mat3, whose columns they
+   space differently. */
+static bool buffer_value(S *s, int ty, uint32_t offset, const char *what) {
+    if (ty == T_BOOL) return R(offset, "%s holds numbers, and a bool has no size HLSL and SPIR-V agree on; use a uint", what), false;
+    if (!ty_numeric(ty)) return R(offset, "%s holds numbers, not %s", what, G(ty)), false;
+    if (ty == T_MAT2 || ty == T_MAT3) return R(offset, "a %s lies differently in HLSL's buffers and SPIR-V's; use a mat4, or vectors", G(ty)), false;
+    return true;
+}
+
+/* std430: each field at a multiple of its alignment, the struct a multiple
+   of the largest - the offsets SPIR-V is told, and the padding the HLSL
+   struct is given to agree. */
+static void lay_out_struct(S *s, Struct *st) {
+    uint32_t offset = 0, align = 4;
+    if (!st->nfields) R(st->offset, "`%S` has no fields", st->name);
+    for (uint32_t i = 0; i < st->nfields; i++) {
+        Field *f = &st->fields[i];
+        check_name(s, f->name, f->offset);
+        for (uint32_t k = 0; k < i; k++)
+            if (str_eq(st->fields[k].name, f->name)) {
+                R(f->offset, "`%S` is already a field of `%S`", f->name, st->name);
+                break;
+            }
+        if (!buffer_value(s, f->ty, f->offset, "a struct in a buffer")) continue;
+        uint32_t field_align = ty_align_in_buffer(f->ty);
+        offset = align_up(offset, field_align);
+        f->byte_offset = offset;
+        offset += ty_size_in_block(f->ty);
+        if (field_align > align) align = field_align;
+    }
+    st->align = align;
+    st->size = align_up(offset, align);
+}
+
+/* Slots: a texture and a readonly buffer are read through one set of them
+   (HLSL's `t`), a writable buffer and an image are written through another
+   (its `u`), and each table is a set of its own. */
+static void resource_slots(S *s) {
+    const Program *p = s->p;
+    for (uint32_t i = 0; i < p->nbuffers; i++) {
+        const Global *b = &p->buffers[i];
+        bool taken = false;
+        for (uint32_t j = 0; j < p->ntextures && !taken; j++)
+            taken = p->textures[j].slot == b->slot && p->textures[j].bindless == b->bindless && (b->bindless || !b->writable);
+        for (uint32_t j = 0; j < i && !taken; j++)
+            taken = p->buffers[j].slot == b->slot && p->buffers[j].bindless == b->bindless && (b->bindless || p->buffers[j].writable == b->writable);
+        if (!taken) continue;
+        if (b->bindless) R(b->offset, "two tables are table %u", b->slot);
+        else if (b->writable) R(b->offset, "two writable buffers share slot %u", b->slot);
+        else R(b->offset, "slot %u is taken: a texture and a readonly buffer are read through the same slots", b->slot);
+    }
+    for (uint32_t i = 0; i < p->nimages; i++) {
+        const Global *image = &p->images[i];
+        bool taken = false;
+        for (uint32_t j = 0; j < p->nbuffers && !taken; j++)
+            taken = p->buffers[j].slot == image->slot && p->buffers[j].writable && !p->buffers[j].bindless;
+        for (uint32_t j = 0; j < i && !taken; j++) taken = p->images[j].slot == image->slot;
+        if (taken) R(image->offset, "slot %u is taken: a writable buffer and an image are written through the same slots", image->slot);
+    }
+}
+
 static void clash(S *s, const uint32_t *slot, size_t stride, uint32_t i, uint32_t offset, const char *what) {
     uint32_t mine = *(const uint32_t *)((const char *)slot + stride * i);
     for (uint32_t j = 0; j < i; j++)
@@ -194,6 +295,7 @@ static void clash(S *s, const uint32_t *slot, size_t stride, uint32_t i, uint32_
 static void check_declarations(S *s) {
     Program *p = s->p;
     uint32_t total = p->nattributes + p->nvaryings + p->ntextures + p->nconstants + p->nprivates + p->nfunctions + p->nblocks, size = 16;
+    total += p->nbuffers + p->nimages + p->nshared + p->npayload + p->nstructs;
     for (uint32_t i = 0; i < p->nblocks; i++) total += p->blocks[i].nfields;
     while (size < total * 2) size *= 2;
     Seen seen = { arena_alloc(s->c->scratch, size * sizeof(Str)), size - 1 };
@@ -215,7 +317,13 @@ static void check_declarations(S *s) {
     for (uint32_t i = 0; i < p->ntextures; i++) {
         Global *t = &p->textures[i];
         declare_global(s, &seen, t->name, t->offset);
-        clash(s, &p->textures[0].slot, sizeof(Global), i, t->offset, "textures");
+        if (t->bindless) use(s, USES_BINDLESS, t->offset);
+        for (uint32_t j = 0; j < i; j++)
+            if (p->textures[j].bindless == t->bindless && p->textures[j].slot == t->slot) {
+                if (t->bindless) R(t->offset, "two tables are table %u", t->slot);
+                else R(t->offset, "two textures share slot %u", t->slot);
+                break;
+            }
     }
     for (uint32_t i = 0; i < p->nconstants; i++) {
         Constant *k = &p->constants[i];
@@ -244,6 +352,39 @@ static void check_declarations(S *s) {
         declare_global(s, &seen, b->name, b->offset);
         clash(s, &p->blocks[0].slot, sizeof(Block), i, b->offset, "uniform blocks");
         lay_out_block(s, b, &seen);
+    }
+    for (uint32_t i = 0; i < p->nstructs; i++) {
+        declare_global(s, &seen, p->structs[i].name, p->structs[i].offset);
+        lay_out_struct(s, &p->structs[i]);
+    }
+    for (uint32_t i = 0; i < p->nbuffers; i++) {
+        Global *b = &p->buffers[i];
+        declare_global(s, &seen, b->name, b->offset);
+        use(s, USES_BUFFER, b->offset);
+        if (b->bindless) use(s, USES_BINDLESS, b->offset);
+        if (b->ty == T_STRUCT || !buffer_value(s, b->ty, b->offset, "a buffer")) continue;
+        if (ty_components(b->ty) == 3)
+            R(b->offset, "each %s of a buffer is sixteen bytes from the next in SPIR-V and twelve in HLSL; use a %s, or a struct", G(b->ty), G(ty_vector_of(ty_base(b->ty), 4)));
+    }
+    for (uint32_t i = 0; i < p->nimages; i++) {
+        declare_global(s, &seen, p->images[i].name, p->images[i].offset);
+        use(s, USES_IMAGE, p->images[i].offset);
+    }
+    resource_slots(s);
+    for (uint32_t i = 0; i < p->nshared; i++) {
+        Global *v = &p->shared[i];
+        declare_global(s, &seen, v->name, v->offset);
+        use(s, USES_SHARED, v->offset);
+        if (!ty_numeric(v->ty)) R(v->offset, "shared memory holds numbers, not %s", G(v->ty));
+        else p->shared_size += value_size(v->ty, v->count);
+    }
+    for (uint32_t i = 0; i < p->npayload; i++) {
+        Global *v = &p->payload[i];
+        declare_global(s, &seen, v->name, v->offset);
+        if (!buffer_value(s, v->ty, v->offset, "the payload")) continue;
+        uint32_t align = v->count ? 16 : ty_align_in_buffer(v->ty);
+        v->byte_offset = align_up(p->payload_size, align);
+        p->payload_size = v->byte_offset + value_size(v->ty, v->count);
     }
 }
 
@@ -333,6 +474,89 @@ static int binary_result(S *s, int op, int l, int r, uint32_t offset) {
 
 static int expression(S *s, Expr *e);
 
+/* Whether the stage being read has what `need_what` says: a group of
+   threads, or the neighbouring pixels a slope is taken from. A function has
+   it if every stage that calls it has, which is asked once they are known. */
+static bool in_group(S *s, int need_what, uint32_t offset) {
+    if (s->where != WHERE_FUNCTION) return need_what == NEED_GROUP ? stage_has_group(s->where) : !stage_has_group(s->where);
+    if (s->constant) return true;
+    uint32_t bit = 1u << need_what, f = s->function;
+    if (!(s->needs[f] & bit)) {
+        s->needs[f] |= (uint8_t)bit;
+        s->needs_at[f * NEED_COUNT + (uint32_t)need_what] = offset;
+    }
+    return true;
+}
+
+/* A mesh stage's vertices and primitives: written one at a time, never read. */
+static int mesh_output(S *s, Expr *e, int ty) {
+    if (!s->indexing) return R(e->offset, "the mesh stage writes `%S` one vertex or primitive at a time: `%S[i]`", e->text, e->text), T_VOID;
+    if (!s->writing) return R(e->offset, "`%S` is what the mesh stage gives; it is written with `=`, not read", e->text), T_VOID;
+    return ty;
+}
+
+/* A buffer, an image, shared memory and the payload, by name; -1 if `e`
+   names none of them. */
+static int new_name(S *s, Expr *e) {
+    Program *p = s->p;
+    Str t = e->text;
+    for (uint32_t i = 0; i < p->nbuffers; i++)
+        if (str_eq(p->buffers[i].name, t)) {
+            e->bind = BIND_BUFFER, e->a = i;
+            s->used_buffers[i] = true;
+            if (s->constant) return R(e->offset, "a constant is worked out before the shader runs, and `%S` is not known then", t), T_VOID;
+            if (p->buffers[i].bindless && !s->indexing) return R(e->offset, "`%S` is a table of buffers; one is chosen by its index: `%S[i]`", t, t), T_VOID;
+            return T_BUFFER;
+        }
+    for (uint32_t i = 0; i < p->nimages; i++)
+        if (str_eq(p->images[i].name, t)) {
+            e->bind = BIND_IMAGE, e->a = i;
+            s->used_images[i] = true;
+            if (s->constant) return R(e->offset, "a constant is worked out before the shader runs, and `%S` is not known then", t), T_VOID;
+            return p->images[i].ty;
+        }
+    for (uint32_t i = 0; i < p->nshared; i++)
+        if (str_eq(p->shared[i].name, t)) {
+            const Global *v = &p->shared[i];
+            e->bind = BIND_SHARED, e->a = i;
+            if (s->constant) return R(e->offset, "a constant is worked out before the shader runs, and `%S` is not known then", t), T_VOID;
+            if (!in_group(s, NEED_GROUP, e->offset)) return R(e->offset, "`%S` is shared by the threads of a group, and the %s stage has no group", t, stage_name[s->where]), T_VOID;
+            if (v->count && !s->indexing) return R(e->offset, "`%S` is an array of %u; it is read an element at a time: `%S[i]`", t, v->count, t), T_VOID;
+            return v->ty;
+        }
+    for (uint32_t i = 0; i < p->npayload; i++)
+        if (str_eq(p->payload[i].name, t)) {
+            const Global *v = &p->payload[i];
+            e->bind = BIND_PAYLOAD, e->a = i;
+            if (s->where != WHERE_TASK && s->where != WHERE_MESH)
+                return R(e->offset, "`%S` is the payload, which the task stage writes and the mesh stage reads%s", t, s->where == WHERE_FUNCTION ? "; pass it in" : ""), T_VOID;
+            if (v->count && !s->indexing) return R(e->offset, "`%S` is an array of %u; it is read an element at a time: `%S[i]`", t, v->count, t), T_VOID;
+            return v->ty;
+        }
+    return -1;
+}
+
+/* What a compute, task or mesh stage knows of itself; -1 for none. */
+static int stage_name_expr(S *s, Expr *e) {
+    static const struct { const char *name; uint8_t bind, ty; } group_names[] = {
+        { "global_id", BIND_GLOBAL_ID, T_UVEC3 }, { "group_id", BIND_GROUP_ID, T_UVEC3 },
+        { "local_id", BIND_LOCAL_ID, T_UVEC3 }, { "local_index", BIND_LOCAL_INDEX, T_UINT },
+    };
+    Str t = e->text;
+    for (unsigned i = 0; i < sizeof group_names / sizeof group_names[0]; i++) {
+        if (!str_is(t, group_names[i].name)) continue;
+        e->bind = group_names[i].bind;
+        if (!stage_has_group(s->where))
+            return R(e->offset, "`%S` is a thread's place in its group, which only a compute, task or mesh stage has%s", t, s->where == WHERE_FUNCTION ? "; pass it in" : ""), T_VOID;
+        return group_names[i].ty;
+    }
+    bool indices = str_is(t, "indices");
+    if (!indices && !str_is(t, "cull_primitive")) return -1;
+    e->bind = indices ? BIND_INDICES : BIND_CULL_PRIMITIVE;
+    if (s->where != WHERE_MESH) return R(e->offset, "`%S` belongs to the mesh stage", t), T_VOID;
+    return mesh_output(s, e, !indices ? T_BOOL : s->p->stages[WHERE_MESH].topology == TOPOLOGY_LINES ? T_UVEC2 : T_UVEC3);
+}
+
 static int name_expr(S *s, Expr *e) {
     Str t = e->text;
     Program *p = s->p;
@@ -357,8 +581,12 @@ static int name_expr(S *s, Expr *e) {
     for (uint32_t i = 0; i < p->ntextures; i++)
         if (str_eq(p->textures[i].name, t)) {
             s->used_textures[i] = true;
-            return e->bind = BIND_TEXTURE, e->a = i, p->textures[i].ty;
+            e->bind = BIND_TEXTURE, e->a = i;
+            if (p->textures[i].bindless && !s->indexing) return R(e->offset, "`%S` is a table of textures; one is chosen by its index: `%S[i]`", t, t), T_VOID;
+            return p->textures[i].ty;
         }
+    int found = new_name(s, e);
+    if (found >= 0) return found;
     for (uint32_t i = 0; i < p->nattributes; i++)
         if (str_eq(p->attributes[i].name, t)) {
             if (s->where != WHERE_VERTEX) return R(e->offset, "`%S` is an attribute, which only the vertex stage has", t), T_VOID;
@@ -367,9 +595,14 @@ static int name_expr(S *s, Expr *e) {
     for (uint32_t i = 0; i < p->nvaryings; i++)
         if (str_eq(p->varyings[i].name, t)) {
             if (s->where == WHERE_FUNCTION) return R(e->offset, "`%S` is a varying, and a function is shared by both stages; pass it in", t), T_VOID;
-            return e->bind = BIND_VARYING, e->a = i, p->varyings[i].ty;
+            e->bind = BIND_VARYING, e->a = i;
+            if (s->where == WHERE_MESH) return mesh_output(s, e, p->varyings[i].ty);
+            if (s->where == WHERE_COMPUTE || s->where == WHERE_TASK)
+                return R(e->offset, "`%S` is a varying, which passes from the vertex or mesh stage to the fragment stage", t), T_VOID;
+            return p->varyings[i].ty;
         }
     if (str_is(t, "position")) {
+        if (s->where == WHERE_MESH) return e->bind = BIND_POSITION, mesh_output(s, e, T_VEC4);
         if (s->where != WHERE_VERTEX) return R(e->offset, "`position` belongs to the vertex stage"), T_VOID;
         return e->bind = BIND_POSITION, T_VEC4;
     }
@@ -390,6 +623,8 @@ static int name_expr(S *s, Expr *e) {
         if (s->where != WHERE_FRAGMENT) return R(e->offset, "`%S` belongs to the fragment stage", t), T_VOID;
         return e->bind = fragment_names[i].bind, fragment_names[i].ty;
     }
+    found = stage_name_expr(s, e);
+    if (found >= 0) return found;
     R(e->offset, "`%S` is not anything this shader declared", t);
     return T_VOID;
 }
@@ -407,13 +642,63 @@ static const Field *array_field(S *s, const Expr *base) {
     return 0;
 }
 
-static int index_expr(S *s, Expr *e) {
-    const Field *array = array_field(s, e->x);
-    if (!array) {
-        expression(s, e->x);
+const Expr *base_name(const Expr *e) {
+    while (e->kind == E_FIELD || e->kind == E_INDEX) e = e->x;
+    return e;
+}
+
+/* An element of what is not a uniform array: a buffer's, a table's, an
+   image's texel, a shared or payload array's, a mesh stage's vertex or
+   primitive. */
+static int element_expr(S *s, Expr *e) {
+    const Program *p = s->p;
+    const Expr *x = e->x;
+    bool writing = s->writing;
+    s->indexing = x->kind == E_NAME;
+    int base = expression(s, e->x);
+    s->indexing = s->writing = false;
+    int which = expression(s, e->y);
+    s->writing = writing;
+
+    int element = -1;
+    uint32_t count = 0; /* how many there are, when it is known */
+    if (x->kind == E_INDEX && base == T_BUFFER) element = p->buffers[base_name(x)->a].ty;
+    else if (x->kind == E_NAME) {
+        switch (x->bind) {
+        case BIND_BUFFER: element = p->buffers[x->a].bindless ? T_BUFFER : p->buffers[x->a].ty; break;
+        case BIND_TEXTURE: if (p->textures[x->a].bindless) element = p->textures[x->a].ty; break;
+        case BIND_SHARED: if ((count = p->shared[x->a].count) != 0) element = p->shared[x->a].ty; break;
+        case BIND_PAYLOAD: if ((count = p->payload[x->a].count) != 0) element = p->payload[x->a].ty; break;
+        case BIND_IMAGE: {
+            const Global *image = &p->images[x->a];
+            if (base == T_VOID || which == T_VOID) return T_VOID;
+            if (!coerce(s, e->y, ty_image_place(image->ty), which, "the texel's place")) return T_VOID;
+            return formats[image->format].value;
+        }
+        case BIND_POSITION: case BIND_VARYING: case BIND_INDICES: case BIND_CULL_PRIMITIVE:
+            if (s->where != WHERE_MESH) break;
+            element = base;
+            count = x->bind == BIND_POSITION || x->bind == BIND_VARYING ? p->stages[WHERE_MESH].vertices : p->stages[WHERE_MESH].primitives;
+            break;
+        }
+    }
+    if (element < 0) {
         R(e->offset, "only an array has elements, and an array is a field of a uniform block");
         return T_VOID;
     }
+    if (base == T_VOID || which == T_VOID) return T_VOID;
+    if (which != T_INT && which != T_UINT) return R(e->y->offset, "an element is chosen by an int, not %s", G(which)), T_VOID;
+    if (count && e->y->kind == E_NUMBER) {
+        uint32_t at;
+        if (!parse_u32(e->y->text, 10, &at)) at = 0xFFFFFFFFu;
+        if (at >= count) return R(e->y->offset, "`%S` has %u elements, from nought to %u", x->text, count, count - 1), T_VOID;
+    }
+    return element;
+}
+
+static int index_expr(S *s, Expr *e) {
+    const Field *array = array_field(s, e->x);
+    if (!array) return element_expr(s, e);
     s->indexing = true;
     int element = expression(s, e->x);
     s->indexing = false;
@@ -432,6 +717,12 @@ static int field_expr(S *s, Expr *e) {
     int base = expression(s, e->x);
     if (base == T_VOID) return T_VOID;
     Str letters = e->text;
+    if (base == T_STRUCT) {
+        const Struct *st = &s->p->structs[s->p->buffers[base_name(e->x)->a].structure];
+        for (uint32_t i = 0; i < st->nfields; i++)
+            if (str_eq(st->fields[i].name, letters)) return e->a = i, st->fields[i].ty;
+        return R(e->offset, "a %S has no field `%S`", st->name, letters), T_VOID;
+    }
     if (!ty_any_vector(base)) return R(e->offset, "a %s has no `%S`; only a vector has parts", G(base), letters), T_VOID;
     if (letters.n > 4) return R(e->offset, "`%S` is more than four components", letters), T_VOID;
     uint32_t width = ty_components(base);
@@ -452,6 +743,85 @@ static int field_expr(S *s, Expr *e) {
     return ty_vector_of(ty_base(base), letters.n);
 }
 
+/* An atomic's first argument: a whole number that other threads see too - in
+   a writable buffer, in shared memory, or a texel of an image of them. */
+static bool atomic_place(S *s, const Expr *dest, int ty) {
+    const Program *p = s->p;
+    const Expr *base = base_name(dest);
+    if (ty != T_INT && ty != T_UINT) return R(dest->offset, "an atomic works on an int or a uint, and this is %s", G(ty)), false;
+    if (base->kind == E_NAME) {
+        switch (base->bind) {
+        case BIND_SHARED: return true;
+        case BIND_BUFFER:
+            if (p->buffers[base->a].writable) return true;
+            return R(dest->offset, "`%S` is a readonly buffer, and an atomic writes", base->text), false;
+        case BIND_IMAGE: {
+            int format = p->images[base->a].format;
+            if (dest->kind == E_INDEX && dest->x == base && (format == F_R32UI || format == F_R32I)) return true;
+            return R(dest->offset, "an atomic works on an image of `r32ui` or `r32i`, a texel at a time"), false;
+        }
+        }
+    }
+    return R(dest->offset, "an atomic works on what other threads see - a writable buffer, shared memory or an image - and this is none of them"), false;
+}
+
+/* What a compute, task or mesh stage, a buffer, an image or a wave brings. */
+static int new_builtin(S *s, Expr *e, int which, const int *ty) {
+    const Builtin *f = &builtins[which];
+    const char *name = f->name;
+    Expr **args = e->args;
+    switch (f->typing) {
+    case TY_BUFFER_LENGTH:
+        if (ty[0] != T_BUFFER) return R(args[0]->offset, "`buffer_length` counts a buffer's elements, and this is %s", G(ty[0])), T_VOID;
+        return T_UINT;
+    case TY_IMAGE_SIZE:
+        if (!ty_image(ty[0])) return R(args[0]->offset, "`image_size` measures an image, and this is %s", G(ty[0])), T_VOID;
+        return ty_image_place(ty[0]);
+    case TY_ATOMIC:
+        use(s, USES_ATOMIC, e->offset);
+        if (s->whole != e)
+            return R(e->offset, "`%s` is a statement of its own, or the whole value of a declaration or of an `=`: HLSL hands back what was there through an argument", name), T_VOID;
+        if (!atomic_place(s, args[0], ty[0])) return T_VOID;
+        for (uint32_t i = 1; i < e->nargs; i++)
+            if (!coerce(s, args[i], ty[0], ty[i], "this value")) return T_VOID;
+        return ty[0];
+    case TY_NOTHING:
+        use(s, USES_BARRIER, e->offset);
+        if (s->statement != e) return R(e->offset, "`%s` is a statement of its own", name), T_VOID;
+        if (!in_group(s, NEED_GROUP, e->offset)) return R(e->offset, "`%s` waits for the threads of a group, and the %s stage has no group", name, stage_name[s->where]), T_VOID;
+        return T_VOID;
+    case TY_COUNTS: {
+        int stage = which == B_SET_MESH_OUTPUTS ? WHERE_MESH : WHERE_TASK;
+        if (s->where != stage) return R(e->offset, "`%s` belongs to the %s stage", name, stage_name[stage]), T_VOID;
+        if (s->statement != e || s->depth != 1)
+            return R(e->offset, "`%s` is a statement of the %s stage's own, outside any `if` or loop", name, stage_name[stage]), T_VOID;
+        for (uint32_t i = 0; i < e->nargs; i++)
+            if (!coerce(s, args[i], T_UINT, ty[i], "a count")) return T_VOID;
+        return T_VOID;
+    }
+    case TY_WAVE_QUERY:
+        use(s, USES_WAVE, e->offset);
+        return which == B_WAVE_IS_FIRST_LANE ? T_BOOL : T_UINT;
+    case TY_WAVE_VOTE:
+        use(s, USES_WAVE, e->offset);
+        if (ty[0] != T_BOOL) return R(args[0]->offset, "`%s` asks every lane a bool, and this is %s", name, G(ty[0])), T_VOID;
+        return which == B_WAVE_ANY || which == B_WAVE_ALL ? T_BOOL : which == B_WAVE_BALLOT ? T_UVEC4 : T_UINT;
+    case TY_WAVE_VALUE: {
+        use(s, USES_WAVE, e->offset);
+        bool reads = which == B_WAVE_READ_FIRST || which == B_WAVE_READ_LANE;
+        bool fits = ty_scalar(ty[0]) || ty_any_vector(ty[0]);
+        if (!fits || (!reads && ty[0] == T_BOOL))
+            return R(args[0]->offset, "`%s` works on %s, and this is %s", name, reads ? "a scalar or a vector" : "numbers and vectors of them", G(ty[0])), T_VOID;
+        if (which == B_WAVE_READ_LANE && !coerce(s, args[1], T_UINT, ty[1], "the lane")) return T_VOID;
+        return ty[0];
+    }
+    default: /* TY_WAVE_BITS */
+        use(s, USES_WAVE, e->offset);
+        if (!ty_integer(ty[0])) return R(args[0]->offset, "`%s` works on the bits of whole numbers, and this is %s", name, G(ty[0])), T_VOID;
+        return ty[0];
+    }
+}
+
 static int builtin_call(S *s, Expr *e, int which) {
     const Builtin *f = &builtins[which];
     const char *name = f->name;
@@ -463,10 +833,13 @@ static int builtin_call(S *s, Expr *e, int which) {
         else R(e->offset, "`%s` takes %u or %u arguments, and this passes %u", name, f->min_args, f->max_args, n);
         return T_VOID;
     }
+    if ((which == B_SAMPLE || which == B_SAMPLE_BIAS || which == B_DDX || which == B_DDY) && !in_group(s, NEED_DERIVATIVES, e->offset))
+        return R(e->offset, "`%s` takes a slope from the neighbouring pixels, and the %s stage has none; `sample_level` and `texel_fetch` name the level", name, stage_name[s->where]), T_VOID;
     /* Each argument's type as it came back; a conversion changes only its own. */
     int ty[3];
     for (uint32_t i = 0; i < n; i++)
         if ((ty[i] = args[i]->ty) == T_VOID) return T_VOID;
+    if (which >= B_FIRST_NEW) return new_builtin(s, e, which, ty);
 
     switch (f->typing) {
     case TY_SAMPLE:
@@ -627,6 +1000,7 @@ static int expression(S *s, Expr *e) {
         int cond = expression(s, e->x), then = expression(s, e->y), other = expression(s, e->z);
         if (cond != T_VOID && cond != T_BOOL) R(e->x->offset, "the question in `?:` is a bool, not %s", G(cond));
         if (then == T_VOID || other == T_VOID) ty = T_VOID;
+        else if (then == T_STRUCT || then == T_BUFFER) R(e->offset, "`?:` chooses between values, and %s is read a part at a time", G(then)), ty = T_VOID;
         else if (then == other) ty = then;
         else if (coerce_quietly(e->y, other, then)) ty = other;
         else if (coerce_quietly(e->z, then, other)) ty = then;
@@ -671,6 +1045,13 @@ static bool is_assignable(S *s, Expr *target) {
     if (base->kind != E_NAME) return R(target->offset, "this is a value, and a value cannot be assigned to"), false;
     switch (base->bind) {
     case BIND_LOCAL: case BIND_PRIVATE: case BIND_POSITION: case BIND_TARGET: case BIND_VARYING: case BIND_FRAG_DEPTH: return true;
+    case BIND_IMAGE: case BIND_SHARED: case BIND_INDICES: case BIND_CULL_PRIMITIVE: return true;
+    case BIND_BUFFER:
+        if (s->p->buffers[base->a].writable) return true;
+        return R(target->offset, "`%S` is a readonly buffer; it cannot be written", base->text), false;
+    case BIND_PAYLOAD:
+        if (s->where == WHERE_TASK) return true;
+        return R(target->offset, "the task stage writes the payload, and the mesh stage reads it"), false;
     case BIND_ATTRIBUTE: return R(target->offset, "an attribute is what the vertex buffer said; it cannot be written"), false;
     case BIND_UNIFORM_FIELD: return R(target->offset, "a uniform is what the program uploaded; it cannot be written"), false;
     case BIND_CONSTANT: return R(target->offset, "a constant cannot be written"), false;
@@ -679,10 +1060,23 @@ static bool is_assignable(S *s, Expr *target) {
 }
 
 static void assignment(S *s, Assign *a, uint32_t offset) {
-    int target = expression(s, a->target), value = expression(s, a->value);
+    s->writing = a->op == A_SET;
+    int target = expression(s, a->target);
+    s->writing = false;
+    int value = expression(s, a->value);
     if (!is_assignable(s, a->target) || target == T_VOID) return;
-    if (s->where == WHERE_VERTEX) {
-        const Expr *base = base_of(a->target, false);
+    if (target == T_STRUCT || target == T_BUFFER || ty_texture(target) || ty_image(target)) {
+        R(a->target->offset, "%s is not a value to assign; %s", G(target), target == T_STRUCT ? "a struct is written a field at a time" : "its elements are");
+        return;
+    }
+    /* Direct3D 11 stores a texel of a typed image whole. */
+    const Expr *texel = a->target->kind == E_FIELD ? a->target->x : 0;
+    if (texel && texel->kind == E_INDEX && texel->x->kind == E_NAME && texel->x->bind == BIND_IMAGE) {
+        R(a->target->offset, "a texel of an image is written whole: read it, change it, and write it back");
+        return;
+    }
+    if (s->where == WHERE_VERTEX || s->where == WHERE_MESH) {
+        const Expr *base = base_of(a->target, s->where == WHERE_MESH);
         if (base->kind == E_NAME && base->bind == BIND_VARYING) s->written_varyings[base->a] = true;
     }
     if (a->op != A_SET) {
@@ -712,7 +1106,9 @@ bool writes_to(const Body *b, int binding) {
         const Stmt *st = &b->items[i];
         switch (st->kind) {
         case S_ASSIGN: {
-            const Expr *base = base_of(st->assign.target, false);
+            /* Through elements too: only a mesh stage's outputs are written an
+               element at a time. */
+            const Expr *base = base_of(st->assign.target, true);
             if (base->kind == E_NAME && base->bind == binding) return true;
             break;
         }
@@ -729,9 +1125,16 @@ bool writes_to(const Body *b, int binding) {
 
 static void statement(S *s, Stmt *st) {
     switch (st->kind) {
-    case S_DECLARE: declare_statement(s, &st->decl, st->offset); break;
-    case S_ASSIGN: assignment(s, &st->assign, st->offset); break;
+    case S_DECLARE:
+        s->whole = st->decl.value;
+        declare_statement(s, &st->decl, st->offset);
+        break;
+    case S_ASSIGN:
+        s->whole = st->assign.op == A_SET ? st->assign.value : 0;
+        assignment(s, &st->assign, st->offset);
+        break;
     case S_EXPRESSION:
+        s->whole = s->statement = st->expr;
         expression(s, st->expr);
         if (st->expr->kind != E_CALL) R(st->offset, "this does nothing");
         break;
@@ -784,44 +1187,210 @@ static void enter(S *s, int where, int returns) {
     s->locals.n = 0;
 }
 
+/* --------------------------------------------------------------- the stages */
+
+static void walk_expr(const Expr *x, Visit visit, void *context) {
+    if (!x) return;
+    visit(context, x);
+    walk_expr(x->x, visit, context);
+    walk_expr(x->y, visit, context);
+    walk_expr(x->z, visit, context);
+    for (uint32_t i = 0; i < x->nargs; i++) walk_expr(x->args[i], visit, context);
+}
+
+void walk_body(Body b, Visit visit, void *context) {
+    for (uint32_t i = 0; i < b.n; i++) {
+        const Stmt *st = &b.items[i];
+        if (st->kind == S_DECLARE || (st->kind == S_LOOP && st->has_init)) walk_expr(st->decl.value, visit, context);
+        if (st->kind == S_ASSIGN || (st->kind == S_LOOP && st->has_step)) {
+            walk_expr(st->assign.target, visit, context);
+            walk_expr(st->assign.value, visit, context);
+        }
+        walk_expr(st->expr, visit, context);
+        walk_body(st->body, visit, context);
+        walk_body(st->other, visit, context);
+    }
+}
+
+/* Which stages call each function, through however many others. */
+typedef struct Reach { Program *p; uint8_t bit; } Reach;
+
+static void reach_call(void *context, const Expr *x) {
+    Reach *r = context;
+    if (x->kind != E_CALL || x->call != CALL_USER || (r->p->reach[x->a] & r->bit)) return;
+    r->p->reach[x->a] |= r->bit;
+    walk_body(r->p->functions[x->a].body, reach_call, r);
+}
+
+/* How many times a body's own statements call `which`, and where the first is. */
+static uint32_t own_calls(Body b, int which, uint32_t *first) {
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < b.n; i++) {
+        const Stmt *st = &b.items[i];
+        if (st->kind == S_EXPRESSION && st->expr->kind == E_CALL && st->expr->call == CALL_BUILTIN && st->expr->a == (uint32_t)which)
+            if (count++ == 0) *first = i;
+    }
+    return count;
+}
+
+static void mesh_rules(S *s, Stage *st) {
+    if (st->vertices > MAX_MESH_VERTICES) R(st->offset, "a mesh stage writes at most %u vertices", (unsigned)MAX_MESH_VERTICES);
+    if (st->primitives > MAX_MESH_PRIMITIVES) R(st->offset, "a mesh stage writes at most %u primitives", (unsigned)MAX_MESH_PRIMITIVES);
+    uint32_t first = 0;
+    uint32_t calls = own_calls(st->body, B_SET_MESH_OUTPUTS, &first);
+    if (calls != 1) {
+        R(st->offset, calls ? "the mesh stage says how many vertices and primitives it writes once" : "the mesh stage never says how many vertices and primitives it writes: `set_mesh_outputs(vertices, primitives);`");
+        return;
+    }
+    static const int outputs[] = { BIND_POSITION, BIND_VARYING, BIND_INDICES, BIND_CULL_PRIMITIVE };
+    Body before = { st->body.items, first };
+    for (unsigned i = 0; i < sizeof outputs / sizeof outputs[0]; i++)
+        if (writes_to(&before, outputs[i])) {
+            R(st->body.items[first].offset, "`set_mesh_outputs` comes before the mesh stage writes any vertex or primitive");
+            break;
+        }
+    if (!writes_to(&st->body, BIND_POSITION)) R(st->offset, "the mesh stage never writes `position`, so nothing would be drawn");
+    if (!writes_to(&st->body, BIND_INDICES)) R(st->offset, "the mesh stage never writes `indices`, so it makes no primitives");
+}
+
+/* A compute, task or mesh stage: its group's size, and what it has to do. */
+static void group_stage(S *s, int which) {
+    Program *p = s->p;
+    Stage *st = &p->stages[which];
+    use(s, which == WHERE_COMPUTE ? USES_COMPUTE : which == WHERE_TASK ? USES_TASK : USES_MESH, st->offset);
+    uint64_t threads = (uint64_t)st->threads[0] * st->threads[1] * st->threads[2];
+    uint32_t most = which == WHERE_COMPUTE ? MAX_COMPUTE_THREADS : MAX_MESH_THREADS;
+    if (threads > most) R(st->offset, "a %s stage's group is at most %u threads", stage_name[which], most);
+    if (which == WHERE_COMPUTE && st->threads[2] > MAX_COMPUTE_DEPTH) R(st->offset, "a compute stage's group is at most %u threads deep", (unsigned)MAX_COMPUTE_DEPTH);
+    enter(s, which, T_VOID);
+    body(s, st->body);
+    if (which == WHERE_MESH) mesh_rules(s, st);
+    if (which == WHERE_TASK) {
+        uint32_t first = 0;
+        uint32_t calls = own_calls(st->body, B_DISPATCH_MESH, &first);
+        if (calls != 1 || first + 1 != st->body.n) R(st->offset, "the task stage ends by handing its work to the mesh stage, once: `dispatch_mesh(x, y, z);`");
+    }
+}
+
+/* Which stages go together: a compute stage alone; or a vertex or a mesh
+   stage, a task stage only before a mesh stage, and a fragment stage. */
+static void stage_rules(S *s) {
+    const Program *p = s->p;
+    const Stage *st = p->stages;
+    if (st[WHERE_COMPUTE].present) {
+        for (int other = 0; other < STAGE_COUNT; other++)
+            if (other != WHERE_COMPUTE && st[other].present) R(st[other].offset, "a compute stage stands alone, and this shader has a %s stage beside it", stage_name[other]);
+        if (p->nvaryings) R(p->varyings[0].offset, "a varying passes to a fragment stage, and a compute stage has none");
+    }
+    if (st[WHERE_VERTEX].present && st[WHERE_MESH].present) R(st[WHERE_MESH].offset, "a shader draws with a vertex stage or with a mesh stage, not with both");
+    if (st[WHERE_TASK].present && !st[WHERE_MESH].present) R(st[WHERE_TASK].offset, "a task stage hands its work to a mesh stage, and this shader has none");
+    if (p->nattributes && !st[WHERE_VERTEX].present && (st[WHERE_COMPUTE].present || st[WHERE_MESH].present))
+        R(p->attributes[0].offset, "an attribute is read by the vertex stage, and this shader has none");
+    if (p->npayload && !(st[WHERE_TASK].present && st[WHERE_MESH].present))
+        R(p->payload[0].offset, "the payload passes from a task stage to a mesh stage, and this shader has not both");
+    bool group = st[WHERE_COMPUTE].present || st[WHERE_TASK].present || st[WHERE_MESH].present;
+    if (p->nshared && !group) R(p->shared[0].offset, "shared memory is a group's, and only a compute, task or mesh stage has a group");
+    uint32_t shared_most = st[WHERE_MESH].present ? MAX_MESH_SHARED_BYTES : MAX_SHARED_BYTES;
+    if (p->shared_size > shared_most) R(p->shared[0].offset, "shared memory is at most %u bytes, and this is %u", shared_most, p->shared_size);
+    if (p->payload_size > MAX_PAYLOAD_BYTES) R(p->payload[0].offset, "the payload is at most %u bytes, and this is %u", (unsigned)MAX_PAYLOAD_BYTES, p->payload_size);
+}
+
+/* A walk of every stage, so it is taken only when asked: by a function that
+   needs what some stages lack, and by HLSL 6.6, which writes into a stage
+   only the functions it calls. */
+void reach_functions(Program *p) {
+    if (p->reached || !p->reach) return;
+    p->reached = true;
+    for (int stage = 0; stage < STAGE_COUNT; stage++) {
+        if (!p->stages[stage].present) continue;
+        Reach r = { p, (uint8_t)(1u << stage) };
+        walk_body(p->stages[stage].body, reach_call, &r);
+    }
+}
+
+/* What a function uses that only some stages have, against the stages that
+   call it. */
+static void function_needs(S *s) {
+    Program *p = s->p;
+    uint8_t needed = 0;
+    for (uint32_t f = 0; f < p->nfunctions; f++) needed |= s->needs[f];
+    if (!needed) return;
+    reach_functions(p);
+    for (uint32_t f = 0; f < p->nfunctions; f++)
+        for (int stage = 0; stage < STAGE_COUNT; stage++) {
+            if (!(p->reach[f] & (1u << stage))) continue;
+            bool group = stage_has_group(stage);
+            if ((s->needs[f] & (1u << NEED_GROUP)) && !group) {
+                R(s->needs_at[f * NEED_COUNT + NEED_GROUP], "`%S` uses what a group of threads shares, and the %s stage, which has no group, calls it", p->functions[f].name, stage_name[stage]);
+                break;
+            }
+            if ((s->needs[f] & (1u << NEED_DERIVATIVES)) && group) {
+                R(s->needs_at[f * NEED_COUNT + NEED_DERIVATIVES], "`%S` takes a slope from the neighbouring pixels, and the %s stage, which has none, calls it", p->functions[f].name, stage_name[stage]);
+                break;
+            }
+        }
+}
+
 void check(Ctx *c, Program *p) {
     S state = { .c = c, .p = p }, *s = &state;
     check_declarations(s);
-    bool *used = arena_alloc(c->scratch, p->ntextures + p->nblocks + p->nvaryings + 1);
-    if (!used) return;
-    memset(used, 0, p->ntextures + p->nblocks + p->nvaryings + 1);
+    uint32_t flags = p->ntextures + p->nblocks + p->nvaryings + p->nbuffers + p->nimages + 1;
+    bool *used = arena_alloc(c->scratch, flags);
+    s->needs = arena_alloc(c->scratch, p->nfunctions + 1);
+    s->needs_at = arena_alloc(c->scratch, (p->nfunctions * NEED_COUNT + 1) * sizeof(uint32_t));
+    p->reach = arena_alloc(c->scratch, p->nfunctions + 1);
+    if (!used || !s->needs || !s->needs_at || !p->reach) return;
+    memset(used, 0, flags);
+    memset(s->needs, 0, p->nfunctions + 1);
+    memset(p->reach, 0, p->nfunctions + 1);
     s->used_textures = used;
     s->used_blocks = used + p->ntextures;
     s->written_varyings = used + p->ntextures + p->nblocks;
+    s->used_buffers = s->written_varyings + p->nvaryings;
+    s->used_images = s->used_buffers + p->nbuffers;
 
+    s->constant = true;
     for (uint32_t i = 0; i < p->nconstants; i++) {
         enter(s, WHERE_FUNCTION, T_VOID);
         Constant *k = &p->constants[i];
         coerce(s, k->value, k->ty, expression(s, k->value), "this constant");
     }
+    s->constant = false;
     for (uint32_t i = 0; i < p->nfunctions; i++) {
         Function *f = &p->functions[i];
         enter(s, WHERE_FUNCTION, f->returns);
+        s->function = i;
         for (uint32_t j = 0; j < f->nparams; j++) declare_local(s, f->params[j].name, f->params[j].ty, f->params[j].offset);
         body(s, f->body);
         if (f->returns != T_VOID && !returns_everywhere(f->body))
             R(f->offset, "`%S` returns %s, and this path reaches the end without returning one", f->name, G(f->returns));
     }
-    if (p->vertex.present) {
+    Stage *vertex = &p->stages[WHERE_VERTEX], *fragment = &p->stages[WHERE_FRAGMENT];
+    bool computes = p->stages[WHERE_COMPUTE].present, meshes = p->stages[WHERE_MESH].present;
+    if (vertex->present) {
         enter(s, WHERE_VERTEX, T_VOID);
-        body(s, p->vertex.body);
-        if (!writes_to(&p->vertex.body, BIND_POSITION)) R(p->vertex.offset, "the vertex stage never writes `position`, so nothing would be drawn");
-    } else R(0, "there is no vertex stage; a shader needs one");
-    if (p->fragment.present) {
+        body(s, vertex->body);
+        if (!writes_to(&vertex->body, BIND_POSITION)) R(vertex->offset, "the vertex stage never writes `position`, so nothing would be drawn");
+    } else if (!computes && !meshes) R(0, "there is no vertex stage; a shader needs one");
+    if (fragment->present) {
         enter(s, WHERE_FRAGMENT, T_VOID);
-        body(s, p->fragment.body);
-        if (!p->depth_only && !writes_to(&p->fragment.body, BIND_TARGET)) R(p->fragment.offset, "the fragment stage never writes `target`, so it has no colour to give");
-    } else R(0, "there is no fragment stage; a shader needs one");
+        body(s, fragment->body);
+        if (!p->depth_only && !writes_to(&fragment->body, BIND_TARGET)) R(fragment->offset, "the fragment stage never writes `target`, so it has no colour to give");
+    } else if (!computes) R(0, "there is no fragment stage; a shader needs one");
+    for (int stage = WHERE_COMPUTE; stage < STAGE_COUNT; stage++)
+        if (p->stages[stage].present) group_stage(s, stage);
+    stage_rules(s);
+    function_needs(s);
 
     for (uint32_t i = 0; i < p->ntextures; i++)
         if (!s->used_textures[i]) R(p->textures[i].offset, "`%S` is declared and never sampled; a driver would remove it and binding it would then fail", p->textures[i].name);
     for (uint32_t i = 0; i < p->nblocks; i++)
         if (!s->used_blocks[i]) R(p->blocks[i].offset, "nothing reads any field of `%S`; a driver would remove the block and binding it would then fail", p->blocks[i].name);
-    for (uint32_t i = 0; i < p->nvaryings; i++)
-        if (!s->written_varyings[i]) R(p->varyings[i].offset, "`%S` is never written by the vertex stage, so the fragment stage would read whatever was there", p->varyings[i].name);
+    if (!computes)
+        for (uint32_t i = 0; i < p->nvaryings; i++)
+            if (!s->written_varyings[i]) R(p->varyings[i].offset, "`%S` is never written by the %s stage, so the fragment stage would read whatever was there", p->varyings[i].name, meshes ? "mesh" : "vertex");
+    for (uint32_t i = 0; i < p->nbuffers; i++)
+        if (!s->used_buffers[i]) R(p->buffers[i].offset, "`%S` is declared and never used; a driver would remove it and binding it would then fail", p->buffers[i].name);
+    for (uint32_t i = 0; i < p->nimages; i++)
+        if (!s->used_images[i]) R(p->images[i].offset, "`%S` is declared and never used; a driver would remove it and binding it would then fail", p->images[i].name);
 }

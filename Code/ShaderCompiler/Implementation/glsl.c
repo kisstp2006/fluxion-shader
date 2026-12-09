@@ -4,7 +4,7 @@
 #include "internal.h"
 
 void emit_glsl(const Program *p, int stage, bool es, Buf *w) {
-    E state = { p, w, stage, false, 1 }, *e = &state;
+    E state = { p, w, stage, false, 1, 0, 0 }, *e = &state;
     put(w, es ? "#version 300 es\n\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n\n" : "#version 330 core\n\n");
     if (stage == WHERE_VERTEX) {
         for (uint32_t i = 0; i < p->nattributes; i++) {
@@ -47,9 +47,9 @@ void emit_glsl(const Program *p, int stage, bool es, Buf *w) {
     }
     if (p->ntextures) put_c(w, '\n');
     text_declarations(e, "const ", "");
-    text_functions(e);
+    text_functions(e, false);
     put(w, "void main() {\n");
-    const Body *b = stage == WHERE_VERTEX ? &p->vertex.body : &p->fragment.body;
+    const Body *b = &p->stages[stage].body;
     /* A depth written on one path is the rasterizer's on the others. */
     if (stage == WHERE_FRAGMENT && writes_to(b, BIND_FRAG_DEPTH)) put(w, "    gl_FragDepth = gl_FragCoord.z;\n");
     text_body(e, *b);

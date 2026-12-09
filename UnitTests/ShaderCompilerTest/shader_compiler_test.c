@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSL-1.0 */
 /* The C API from C: the sprite shader compiled to every target and to one,
-   its numbers read, a mistake reported, a refusing allocator survived. */
+   its numbers read, a mistake reported, a refusing allocator survived; and
+   a compute shader, the file the first argument names, compiled to the
+   targets that say it - to DXIL too when the second names DXC's folder. */
 #include "fluxion_test.h"
 #include "fluxion_shader.h"
 
@@ -148,12 +150,13 @@ static void tokens(void) {
 
 /* Every allocation the compiler makes refused in turn: each refusal is an
    FX_SHADER_OUT_OF_MEMORY with nothing left behind, never a crash. */
-static void refusals(void) {
+static void refusals(const char *source, size_t length, uint32_t targets) {
     fx_shader_options options = fx_shader_default_options();
+    options.targets = targets;
     for (size_t limit = 0;; limit += 4096) {
         const fx_shader_module *m = NULL;
         budget = limit;
-        int status = fx_shader_compile(sprites, sizeof sprites - 1, &options, &allocator, &m);
+        int status = fx_shader_compile(source, length, &options, &allocator, &m);
         budget = (size_t)-1;
         if (status == FX_SHADER_OK) {
             fx_shader_free(m);
@@ -165,14 +168,81 @@ static void refusals(void) {
     FX_CHECK(live == 0);
 }
 
-int main(void) {
+/* The whole of a file, null-terminated, from malloc; null if it
+   cannot be read. */
+static char *read_file(const char *path, size_t *length) {
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    char *text = NULL;
+    size_t used = 0, room = 0, got;
+    do {
+        if (room - used < 4096) {
+            char *grown = realloc(text, room += 65536);
+            if (!grown) break;
+            text = grown;
+        }
+        used += got = fread(text + used, 1, room - used - 1, file);
+    } while (got);
+    fclose(file);
+    if (text) text[used] = 0;
+    *length = used;
+    return text;
+}
 
+static void compute(const char *source, size_t length, const char *dxc) {
+    fx_shader_options options = fx_shader_default_options();
+    options.targets = FX_SHADER_MODERN_TARGETS | FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_50);
+    if (dxc) options.targets |= FX_SHADER_TARGET_BIT(FX_SHADER_DXIL), options.dxc_directory = dxc;
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(source, length, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    if (m->status != FX_SHADER_OK) printf("%s\n", m->log.ptr);
+    FX_CHECK(m->stages == FX_SHADER_STAGE_BIT(FX_SHADER_COMPUTE));
+    FX_CHECK(m->groups[FX_SHADER_COMPUTE].x == 64 && m->groups[FX_SHADER_COMPUTE].y == 1);
+    FX_CHECK(m->spirv_version == 0x00010500u);
+    FX_CHECK(m->buffer_count == 2);
+    if (m->buffer_count == 2) {
+        const fx_shader_buffer *particles = &m->buffers[0];
+        FX_CHECK(particles->writable && particles->type == FX_SHADER_VOID && particles->stride == 48);
+        FX_CHECK(strcmp(particles->struct_name.ptr, "Particle") == 0 && particles->field_count == 4);
+        FX_CHECK(particles->field_count == 4 && particles->fields[3].offset == 36 && particles->fields[3].type == FX_SHADER_UINT);
+        FX_CHECK(!m->buffers[1].writable && m->buffers[1].type == FX_SHADER_VEC4 && m->buffers[1].field_count == 0);
+    }
+    const fx_shader_output *spirv = &m->outputs[FX_SHADER_SPIRV_VULKAN];
+    FX_CHECK(spirv->vertex == NULL && spirv->compute_length > 5 && ((const uint32_t *)spirv->compute)[1] == 0x00010500u);
+    const fx_shader_output *hlsl = &m->outputs[FX_SHADER_HLSL_66];
+    FX_CHECK(hlsl->kind == FX_SHADER_OUTPUT_TEXT && strstr(hlsl->compute, "[numthreads(64, 1, 1)]") != NULL);
+    FX_CHECK(strstr(m->outputs[FX_SHADER_HLSL_50].compute, "RWStructuredBuffer<Particle> particles : register(u0);") != NULL);
+    if (dxc) {
+        const fx_shader_output *dxil = &m->outputs[FX_SHADER_DXIL];
+        FX_CHECK(dxil->kind == FX_SHADER_OUTPUT_BYTES && dxil->compute_length > 4 && memcmp(dxil->compute, "DXBC", 4) == 0);
+    }
+    fx_shader_free(m);
+
+    /* GLSL has no compute stage, and says so where it starts. */
+    options = fx_shader_default_options();
+    FX_CHECK(fx_shader_compile(source, length, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "the glsl_330 target cannot say a compute stage") != NULL);
+    FX_CHECK(m->outputs[FX_SHADER_SPIRV_VULKAN].kind == FX_SHADER_OUTPUT_NONE);
+    fx_shader_free(m);
+}
+
+int main(int argc, char **argv) {
     FX_CHECK(fx_shader_abi_version() == FX_SHADER_ABI_VERSION);
     every_target();
     one_target();
     mistakes();
     tokens();
-    refusals();
+    refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);
+    size_t length = 0;
+    char *particles = argc > 1 ? read_file(argv[1], &length) : NULL;
+    FX_CHECK(particles != NULL);
+    if (particles) {
+        compute(particles, length, argc > 2 ? argv[2] : NULL);
+        refusals(particles, length, FX_SHADER_MODERN_TARGETS);
+        free(particles);
+    }
     FX_CHECK(live == 0);
     return fx_test_result("fluxion-shader C tests");
 }

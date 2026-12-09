@@ -1,0 +1,26 @@
+// Every wave operation, in a compute stage, written to a buffer so that none
+// is thrown away.
+buffer uint results : 0;
+buffer float sums : 1;
+
+compute(64) {
+    uint lane = wave_lane_index();
+    uint lanes = wave_lane_count();
+    bool odd = lane % 2u == 1u;
+    uint base = global_id.x * 16u;
+    results[base] = wave_is_first_lane() ? 1u : 0u;
+    results[base + 1u] = wave_any(odd) ? 1u : 0u;
+    results[base + 2u] = wave_all(odd) ? 1u : 0u;
+    results[base + 3u] = wave_ballot(odd).x;
+    results[base + 4u] = wave_count_bits(odd);
+    results[base + 5u] = wave_prefix_count_bits(odd);
+    results[base + 6u] = wave_read_first(lane);
+    results[base + 7u] = wave_read_lane(lane, lanes - 1u);
+    results[base + 8u] = wave_sum(lane);
+    results[base + 9u] = wave_product(lane | 1u);
+    results[base + 10u] = wave_min(lane);
+    results[base + 11u] = wave_max(lane);
+    results[base + 12u] = wave_and(lane) | wave_or(lane) | wave_xor(lane);
+    results[base + 13u] = wave_prefix_sum(lane) + wave_prefix_product(lane | 1u);
+    sums[global_id.x] = wave_sum(float(lane) * 0.5) + wave_prefix_sum(1.0) + wave_min(-1.0) + wave_max(vec2(float(lane))).y;
+}

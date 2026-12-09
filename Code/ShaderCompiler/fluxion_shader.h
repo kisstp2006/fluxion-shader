@@ -3,11 +3,12 @@
  * Fluxion Shader - the C core.
  *
  * One shader source in, written out as GLSL 3.30 core, GLSL ES 3.00, HLSL
- * for shader model 5.0 and SPIR-V for Vulkan 1.0, with the numbers a
- * pipeline is described with beside them: which location each attribute is
- * at, which slot each block and texture is bound to, where each field of a
- * block starts. The Zig module, the C3 module and the C# binding are this,
- * so every one of them writes the same bytes for the same source.
+ * for shader models 5.0 and 6.6, DXIL and SPIR-V for Vulkan, with the
+ * numbers a pipeline is described with beside them: which location each
+ * attribute is at, which slot each block, texture, buffer and image is bound
+ * to, where each field starts, how large a group of threads is. The Zig
+ * module, the C3 module and the C# binding are this, so every one of them
+ * writes the same bytes for the same source.
  *
  *   fx_shader_options options = fx_shader_default_options();
  *   options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_50);  // the one wanted
@@ -45,7 +46,7 @@
 extern "C" {
 #endif
 
-#define FX_SHADER_ABI_VERSION 1u
+#define FX_SHADER_ABI_VERSION 2u
 
 typedef enum fx_shader_status {
     FX_SHADER_OK = 0,
@@ -66,16 +67,37 @@ typedef struct fx_shader_allocator {
     void *context;
 } fx_shader_allocator;
 
-/* The targets, by number. */
+/* The targets, by number. A vertex and a fragment stage with nothing newer
+   is written by every one; a compute, task or mesh stage, a buffer, an
+   image, shared memory, an atomic, a barrier, a wave operation or a table
+   only by HLSL 6.6, DXIL and SPIR-V - and, for a compute stage without a
+   task's, a mesh's, a wave's or a table's, by HLSL 5.0. A target that
+   cannot say a shader fails it, saying what and where. */
 typedef enum fx_shader_target {
     FX_SHADER_GLSL_330 = 0,     /* desktop OpenGL 3.3 */
     FX_SHADER_GLSL_ES_300 = 1,  /* WebGL 2, OpenGL ES 3.0 */
-    FX_SHADER_HLSL_50 = 2,      /* Direct3D 11, and what Direct3D 12's toolchain compiles */
-    FX_SHADER_SPIRV_VULKAN = 3, /* Vulkan 1.0: SPIR-V 1.0, one module per stage */
-    FX_SHADER_TARGET_COUNT = 4
+    FX_SHADER_HLSL_50 = 2,      /* Direct3D 11: shader model 5.0 */
+    FX_SHADER_SPIRV_VULKAN = 3, /* Vulkan: SPIR-V 1.0, or 1.5 for anything newer; one module per stage */
+    FX_SHADER_HLSL_66 = 4,      /* Direct3D 12: shader model 6.6, the text DXC compiles */
+    FX_SHADER_DXIL = 5,         /* Direct3D 12: HLSL 6.6 compiled and signed by DXC, on Windows */
+    FX_SHADER_TARGET_COUNT = 6
 } fx_shader_target;
 #define FX_SHADER_TARGET_BIT(target) (1u << (target))
+/* The four targets every shader of a vertex and a fragment stage has. */
 #define FX_SHADER_ALL_TARGETS 0xFu
+/* The text and words of a shader with anything newer. */
+#define FX_SHADER_MODERN_TARGETS (FX_SHADER_TARGET_BIT(FX_SHADER_SPIRV_VULKAN) | FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_66))
+
+/* The stages, by number. */
+typedef enum fx_shader_stage {
+    FX_SHADER_VERTEX = 0,
+    FX_SHADER_FRAGMENT = 1,
+    FX_SHADER_COMPUTE = 2,
+    FX_SHADER_TASK = 3, /* Direct3D's amplification stage */
+    FX_SHADER_MESH = 4,
+    FX_SHADER_STAGE_COUNT = 5
+} fx_shader_stage;
+#define FX_SHADER_STAGE_BIT(stage) (1u << (stage))
 
 /* Every type the language has, in the order of the Zig module's `Type`. */
 typedef enum fx_shader_type {
@@ -86,8 +108,18 @@ typedef enum fx_shader_type {
     FX_SHADER_UVEC2, FX_SHADER_UVEC3, FX_SHADER_UVEC4,
     FX_SHADER_TEXTURE2D, FX_SHADER_TEXTURE2D_SHADOW, FX_SHADER_TEXTURE3D,
     FX_SHADER_TEXTURE2D_ARRAY, FX_SHADER_TEXTURE_CUBE,
+    FX_SHADER_IMAGE2D, FX_SHADER_IMAGE3D, FX_SHADER_IMAGE2D_ARRAY,
     FX_SHADER_TYPE_COUNT
 } fx_shader_type;
+
+/* What a writable image holds, as the source names it after `image2d`. */
+typedef enum fx_shader_image_format {
+    FX_SHADER_RGBA32F, FX_SHADER_RGBA16F, FX_SHADER_RGBA8, FX_SHADER_RGBA8_SNORM,
+    FX_SHADER_RG32F, FX_SHADER_RG16F, FX_SHADER_R32F, FX_SHADER_R16F,
+    FX_SHADER_R11G11B10F, FX_SHADER_RGB10A2,
+    FX_SHADER_RGBA32UI, FX_SHADER_RG32UI, FX_SHADER_R32UI, FX_SHADER_RGBA32I, FX_SHADER_R32I,
+    FX_SHADER_IMAGE_FORMAT_COUNT
+} fx_shader_image_format;
 
 typedef struct fx_shader_options {
     /* FX_SHADER_TARGET_BIT of each target to write; 0 checks the source
@@ -101,9 +133,19 @@ typedef struct fx_shader_options {
     uint32_t debug_names;
     /* The fragment stage gives no colour, only depth: a shadow map, a prepass. */
     uint32_t depth_only;
+    /* SPIR-V: the set of every writable buffer and image (2) - a readonly
+       buffer is in texture_set. SPIR-V and HLSL: table n's set or register
+       space is bindless_set + n (3), at binding 0; everything else of HLSL's
+       is in space 0. */
+    uint32_t storage_set;
+    uint32_t bindless_set;
+    /* DXIL: the folder dxcompiler.dll and dxil.dll are in, UTF-8; null for
+       the one this library is in, then wherever Windows looks. */
+    const char *dxc_directory;
 } fx_shader_options;
 
-/* Every target, the sets 0 and 1, no names, a colour. */
+/* The four targets of every shader, the sets 0, 1, 2 and 3, no names, a
+   colour, DXC beside this library. */
 FX_SHADER_API fx_shader_options fx_shader_default_options(void);
 
 typedef struct fx_shader_string {
@@ -113,16 +155,25 @@ typedef struct fx_shader_string {
 
 typedef enum fx_shader_output_kind {
     FX_SHADER_OUTPUT_NONE = 0,
-    FX_SHADER_OUTPUT_TEXT = 1,  /* `vertex` and `fragment` are char, null-terminated; lengths in bytes */
-    FX_SHADER_OUTPUT_WORDS = 2  /* `vertex` and `fragment` are uint32_t; lengths in words */
+    FX_SHADER_OUTPUT_TEXT = 1,  /* each stage's is char, null-terminated; lengths in bytes */
+    FX_SHADER_OUTPUT_WORDS = 2, /* each stage's is uint32_t; lengths in words */
+    FX_SHADER_OUTPUT_BYTES = 3  /* each stage's is a DXIL container; lengths in bytes */
 } fx_shader_output_kind;
 
+/* One target's writing of each stage the source has; null and 0 for one it
+   has not. */
 typedef struct fx_shader_output {
     uint32_t kind;
     const void *vertex;
     size_t vertex_length;
     const void *fragment;
     size_t fragment_length;
+    const void *compute;
+    size_t compute_length;
+    const void *task;
+    size_t task_length;
+    const void *mesh;
+    size_t mesh_length;
 } fx_shader_output;
 
 typedef struct fx_shader_attribute {
@@ -150,9 +201,41 @@ typedef struct fx_shader_block {
 
 typedef struct fx_shader_texture {
     fx_shader_string name;
-    uint32_t slot;
-    uint32_t type; /* one of the FX_SHADER_TEXTURE* types */
+    uint32_t slot;     /* a table's number, when `bindless` */
+    uint32_t type;     /* one of the FX_SHADER_TEXTURE* types */
+    uint32_t bindless; /* `texture2d materials[] : 0;`: a table of them */
 } fx_shader_texture;
+
+/* A storage buffer: of a type's values, or of a struct's. */
+typedef struct fx_shader_buffer {
+    fx_shader_string name;
+    uint32_t slot;                /* a table's number, when `bindless` */
+    uint32_t writable;            /* 0 for a `readonly buffer` */
+    uint32_t bindless;            /* `readonly buffer Mesh meshes[] : 0;`: a table of them */
+    uint32_t type;                /* the element's; FX_SHADER_VOID when it is a struct */
+    uint32_t stride;              /* bytes from one element to the next, under std430 */
+    fx_shader_string struct_name; /* empty unless it is a struct */
+    const fx_shader_field *fields; /* the struct's, offsets under std430 */
+    size_t field_count;
+} fx_shader_buffer;
+
+/* A writable image. */
+typedef struct fx_shader_image {
+    fx_shader_string name;
+    uint32_t slot;
+    uint32_t type;   /* one of the FX_SHADER_IMAGE* types */
+    uint32_t format; /* an fx_shader_image_format */
+} fx_shader_image;
+
+/* How many threads a group of a compute, task or mesh stage is. */
+typedef struct fx_shader_group {
+    uint32_t x, y, z;
+} fx_shader_group;
+
+typedef enum fx_shader_topology {
+    FX_SHADER_TRIANGLES = 0,
+    FX_SHADER_LINES = 1
+} fx_shader_topology;
 
 /* One message, as data: where, from one, and what. `message` is the text
    after `line:column: ` in the log. */
@@ -181,6 +264,19 @@ typedef struct fx_shader_module {
     fx_shader_string log;
     const fx_shader_problem *problems;
     size_t problem_count;
+    /* What the stages are and want; empty unless it compiled. */
+    uint32_t stages;                     /* FX_SHADER_STAGE_BIT of each the source has */
+    fx_shader_group groups[FX_SHADER_STAGE_COUNT]; /* by stage; zero for a vertex or fragment stage */
+    uint32_t mesh_vertices;              /* the most a mesh stage writes of each */
+    uint32_t mesh_primitives;
+    uint32_t mesh_topology;              /* an fx_shader_topology */
+    uint32_t shared_bytes;               /* group-shared memory */
+    uint32_t payload_bytes;              /* what a task stage hands its mesh stage */
+    uint32_t spirv_version;              /* 0x00010000 or 0x00010500, as the SPIR-V says */
+    const fx_shader_buffer *buffers;
+    size_t buffer_count;
+    const fx_shader_image *images;
+    size_t image_count;
 } fx_shader_module;
 
 FX_SHADER_API uint32_t fx_shader_abi_version(void);

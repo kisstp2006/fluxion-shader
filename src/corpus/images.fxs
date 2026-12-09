@@ -1,0 +1,22 @@
+// Every kind of image, a texture read at a level, an atomic on an image of
+// r32ui, and the barriers that wait for buffers and images.
+image2d rgba16f shaded : 0;
+image2d r32ui counts : 1;
+image3d r32f volume : 2;
+image2d_array rg16f layers : 3;
+texture2d source : 0;
+
+compute(8, 8) {
+    ivec2 at = ivec2(global_id.xy);
+    vec2 uv = (vec2(at) + vec2(0.5)) / vec2(image_size(shaded));
+    vec4 colour = sample_level(source, uv, 0.0);
+    shaded[at] = colour;
+    device_barrier();
+    uint before = atomic_max(counts[at], uint(colour.r * 255.0));
+    volume[ivec3(at, 0)] = float(before);
+    all_barrier();
+    layers[ivec3(at, 1)] = colour.rg;
+    vec4 opaque = shaded[at];
+    opaque.a = 1.0;
+    shaded[at] = opaque;
+}

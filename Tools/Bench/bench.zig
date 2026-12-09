@@ -2,7 +2,8 @@
 
 //! Compiling shaders, timed: the lexer on its own, the front end (lexing,
 //! parsing, checking) on its own, each target compiled alone, every target
-//! at once, and what an editor asks on a keystroke.
+//! at once, what an editor asks on a keystroke, and the compute, task and
+//! mesh shaders of the modern corpus to HLSL 6.6 and SPIR-V 1.5.
 //!
 //!   zig build bench                          timings, printed
 //!   zig build bench -- --out shader.json     and written as fluxion-bench-v1
@@ -11,7 +12,8 @@
 //! One operation is the whole test corpus - every shader the suite hands to
 //! the validators, the sprite, quad and demo shaders the examples compile
 //! among them - so every run compiles the same sources. A target's emitter
-//! costs what its `compile-*-only` case takes beyond `check-corpus`.
+//! costs what its `compile-*-only` case takes beyond `check-corpus`. DXIL is
+//! not timed: that is DXC's time, not this compiler's.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -58,13 +60,10 @@ pub fn main(init: std.process.Init) !void {
 
     var bench: Bench = .{ .io = io, .arena = arena, .out = out, .options = options };
 
-    var source_bytes: u64 = 0;
-    var source_lines: u64 = 0;
-    for (corpus.all) |entry| {
-        source_bytes += entry.source.len;
-        source_lines += std.mem.count(u8, entry.source, "\n") + 1;
-    }
+    const source_bytes = bytesOf(&corpus.all);
+    const source_lines = linesOf(&corpus.all);
     try out.print("corpus: {d} shaders, {d} lines, {d} bytes\n", .{ corpus.all.len, source_lines, source_bytes });
+    try out.print("modern corpus: {d} shaders, {d} lines, {d} bytes\n", .{ corpus.modern.len, linesOf(&corpus.modern), bytesOf(&corpus.modern) });
     try bench.header();
 
     var scratch: std.heap.ArenaAllocator = .init(gpa);
@@ -96,6 +95,11 @@ pub fn main(init: std.process.Init) !void {
         var c: Analysing = .{ .gpa = gpa, .scratch = &scratch, .bytes = source_bytes };
         try bench.run("editor-analyze-corpus", &c, per);
     }
+    {
+        var c: Compiling = .{ .gpa = gpa, .options = .{ .targets = .modern }, .shaders = &corpus.modern };
+        try c.run();
+        try bench.run("compile-modern-corpus", &c, .{ .units = linesOf(&corpus.modern), .unit_name = "lines_s" });
+    }
 
     try bench.finish(gpa);
 }
@@ -108,6 +112,18 @@ var discarding_buffer: [256]u8 = undefined;
 var discarding: Io.Writer.Discarding = .init(&discarding_buffer);
 /// Where the log goes. The corpus compiles cleanly, so nothing is written.
 const null_log: *Io.Writer = &discarding.writer;
+
+fn bytesOf(shaders: []const corpus.Shader) u64 {
+    var bytes: u64 = 0;
+    for (shaders) |entry| bytes += entry.source.len;
+    return bytes;
+}
+
+fn linesOf(shaders: []const corpus.Shader) u64 {
+    var lines: u64 = 0;
+    for (shaders) |entry| lines += std.mem.count(u8, entry.source, "\n") + 1;
+    return lines;
+}
 
 const Lexing = struct {
     scratch: *std.heap.ArenaAllocator,
@@ -127,18 +143,23 @@ const Lexing = struct {
 const Compiling = struct {
     gpa: Allocator,
     options: shader.Options,
+    /// What one operation compiles.
+    shaders: []const corpus.Shader = &corpus.all,
     /// Bytes of every output it wrote.
     bytes: u64 = 0,
 
     pub fn run(self: *Compiling) !void {
         var written: u64 = 0;
-        for (corpus.all) |entry| {
+        for (self.shaders) |entry| {
             var module = try shader.compileWith(self.gpa, entry.source, null_log, self.options);
             defer module.deinit();
-            for (module.outputs) |output| switch (output) {
-                .text => |s| written += s.vertex.len + s.fragment.len,
-                .words => |w| written += (w.vertex.len + w.fragment.len) * 4,
-                .none => {},
+            for (module.outputs) |output| inline for (comptime std.enums.values(shader.Stage)) |stage| {
+                written += switch (output) {
+                    .text => |s| s.of(stage).len,
+                    .words => |w| w.of(stage).len * @sizeOf(u32),
+                    .bytes => |b| b.of(stage).len,
+                    .none => 0,
+                };
             };
         }
         std.mem.doNotOptimizeAway(written);

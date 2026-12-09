@@ -1,0 +1,23 @@
+// Every atomic, on a buffer of ints and on shared uints, each giving back
+// what was there.
+buffer int totals : 0;
+buffer uint flags : 1;
+shared uint claimed[64];
+
+compute(64) {
+    uint lane = local_index;
+    claimed[lane] = 0u;
+    group_barrier();
+    int value = int(lane);
+    int added = atomic_add(totals[0], value);
+    int lowest = atomic_min(totals[1], value);
+    int highest = atomic_max(totals[2], value);
+    int masked = atomic_and(totals[3], value);
+    int joined = atomic_or(totals[4], value);
+    int flipped = atomic_xor(totals[5], value);
+    int swapped = atomic_exchange(totals[6], value);
+    int compared = atomic_compare_exchange(totals[7], 0, value);
+    uint first = atomic_compare_exchange(claimed[lane % 8u], 0u, lane + 1u);
+    atomic_or(flags[lane], first);
+    totals[8 + value] = added + lowest + highest + masked + joined + flipped + swapped + compared;
+}

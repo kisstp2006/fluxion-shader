@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: BSL-1.0
 <*
  Fluxion Shader for C3: one shader source compiled to GLSL 3.30, GLSL ES
- 3.00, HLSL 5.0 and SPIR-V through the C core (fluxion_shader.h). Link the
- static library (`zig build native` -> zig-out/lib/fluxion_shader_static.lib
- or libfluxion_shader_static.a) or the shared one.
+ 3.00, HLSL 5.0, SPIR-V, HLSL 6.6 and DXIL through the C core
+ (fluxion_shader.h). Link the static library (`zig build native` ->
+ zig-out/lib/fluxion_shader_static.lib or libfluxion_shader_static.a) or the
+ shared one; DXIL wants DXC's dxcompiler.dll and dxil.dll, which the same
+ step puts in zig-out/bin.
 
  ```c3
  import fluxion::shadercompiler;
@@ -22,27 +24,41 @@ import libc;
 
 // ------------------------------------------------------------------- C ABI
 
-const uint ABI_VERSION = 1;
+const uint ABI_VERSION = 2;
 
 const uint GLSL_330 = 0;
 const uint GLSL_ES_300 = 1;
 const uint HLSL_50 = 2;
 const uint SPIRV_VULKAN = 3;
-const uint TARGET_COUNT = 4;
+const uint HLSL_66 = 4;
+const uint DXIL = 5;
+const uint TARGET_COUNT = 6;
+<* The four targets every shader of a vertex and a fragment stage has. *>
 const uint ALL_TARGETS = 0xF;
+<* The text and words of a shader with anything newer. *>
+const uint MODERN_TARGETS = 1 << SPIRV_VULKAN | 1 << HLSL_66;
 
 const uint OUTPUT_NONE = 0;
 const uint OUTPUT_TEXT = 1;
 const uint OUTPUT_WORDS = 2;
+const uint OUTPUT_BYTES = 3;
+
+const uint STAGE_COUNT = 5;
+const uint TRIANGLES = 0;
+const uint LINES = 1;
 
 const uint TOKEN_IDENTIFIER = 41;
 const uint TOKEN_NUMBER = 42;
 const uint TOKEN_EOF = 58;
 
+<* TASK is Direct3D's amplification stage. *>
 enum Stage
 {
 	VERTEX,
 	FRAGMENT,
+	COMPUTE,
+	TASK,
+	MESH,
 }
 
 alias ReallocFn = fn void*(void* context, void* ptr, usz old_size, usz new_size);
@@ -53,7 +69,12 @@ struct Allocator
 	void* context;
 }
 
-<* Which targets to write (bit n for target n; 0 checks only), the SPIR-V descriptor sets, names, and a depth-only fragment stage. *>
+<*
+ Which targets to write (bit n for target n; 0 checks only), the SPIR-V
+ descriptor sets, names, a depth-only fragment stage, the sets of writable
+ resources and of tables, and the folder DXC is in (null: beside the
+ library).
+*>
 struct Options
 {
 	uint targets;
@@ -61,6 +82,9 @@ struct Options
 	uint texture_set;
 	uint debug_names;
 	uint depth_only;
+	uint storage_set;
+	uint bindless_set;
+	ZString dxc_directory;
 }
 
 struct CString
@@ -69,13 +93,18 @@ struct CString
 	usz len;
 }
 
+<* One stage's writing: null and 0 when it was not written. *>
+struct Writing
+{
+	void* data;
+	usz length;
+}
+
+<* A target's writing of each stage, by Stage ordinal. *>
 struct Output
 {
 	uint kind;
-	void* vertex;
-	usz vertex_length;
-	void* fragment;
-	usz fragment_length;
+	Writing[STAGE_COUNT] stages;
 }
 
 struct Attribute
@@ -104,11 +133,43 @@ struct Block
 	usz field_count;
 }
 
+<* A texture, or a table of them when `bindless`: then `slot` is the table's number. *>
 struct Texture
 {
 	CString name;
 	uint slot;
 	uint type;
+	uint bindless;
+}
+
+<* A storage buffer: of a type's values, or of a struct's when `type` is 0. *>
+struct Buffer
+{
+	CString name;
+	uint slot;
+	uint writable;
+	uint bindless;
+	uint type;
+	uint stride;
+	CString struct_name;
+	Field* fields;
+	usz field_count;
+}
+
+struct Image
+{
+	CString name;
+	uint slot;
+	uint type;
+	uint format;
+}
+
+<* How many threads a group of a compute, task or mesh stage is. *>
+struct Group
+{
+	uint x;
+	uint y;
+	uint z;
 }
 
 struct Problem
@@ -132,6 +193,18 @@ struct Module
 	CString log;
 	Problem* problems;
 	usz problem_count;
+	uint stages;
+	Group[STAGE_COUNT] groups;
+	uint mesh_vertices;
+	uint mesh_primitives;
+	uint mesh_topology;
+	uint shared_bytes;
+	uint payload_bytes;
+	uint spirv_version;
+	Buffer* buffers;
+	usz buffer_count;
+	Image* images;
+	usz image_count;
 }
 
 struct Token
@@ -164,7 +237,7 @@ fn fault status_fault(CInt status) @local
 }
 
 fn uint abi_version() => fx_shader_abi_version();
-<* Every target, sets 0 and 1, no names, a colour. *>
+<* The four classic targets, sets 0 to 3, no names, a colour. *>
 fn Options default_options() => fx_shader_default_options();
 
 // ---------------------------------------------------------------- compile
@@ -210,26 +283,36 @@ fn Problem[] Module.problem_list(&self) => self.problems[:self.problem_count];
 fn Attribute[] Module.attribute_list(&self) => self.attributes[:self.attribute_count];
 fn Block[] Module.block_list(&self) => self.blocks[:self.block_count];
 fn Texture[] Module.texture_list(&self) => self.textures[:self.texture_count];
+fn Buffer[] Module.buffer_list(&self) => self.buffers[:self.buffer_count];
+fn Image[] Module.image_list(&self) => self.images[:self.image_count];
+fn bool Module.has(&self, Stage stage) => (self.stages & 1u << stage.ordinal) != 0;
+fn Group Module.group(&self, Stage stage) => self.groups[stage.ordinal];
 
 <* A text target's source for one stage; empty when it was not written. *>
 fn String Module.text(&self, uint target, Stage stage)
 {
-	Output* o = &self.outputs[target];
-	if (o.kind != OUTPUT_TEXT) return "";
-	return stage == VERTEX ? (String)((char*)o.vertex)[:o.vertex_length] : (String)((char*)o.fragment)[:o.fragment_length];
+	Writing* w = &self.outputs[target].stages[stage.ordinal];
+	return self.outputs[target].kind == OUTPUT_TEXT ? (String)((char*)w.data)[:w.length] : "";
 }
 
 <* SPIR-V words for one stage; empty when they were not written. *>
 fn uint[] Module.words(&self, uint target, Stage stage)
 {
-	Output* o = &self.outputs[target];
-	if (o.kind != OUTPUT_WORDS) return {};
-	return stage == VERTEX ? ((uint*)o.vertex)[:o.vertex_length] : ((uint*)o.fragment)[:o.fragment_length];
+	Writing* w = &self.outputs[target].stages[stage.ordinal];
+	return self.outputs[target].kind == OUTPUT_WORDS ? ((uint*)w.data)[:w.length] : {};
+}
+
+<* DXIL for one stage; empty when it was not written. *>
+fn char[] Module.bytes(&self, uint target, Stage stage)
+{
+	Writing* w = &self.outputs[target].stages[stage.ordinal];
+	return self.outputs[target].kind == OUTPUT_BYTES ? ((char*)w.data)[:w.length] : {};
 }
 
 fn String CString.str(self) => (String)self.ptr[:self.len];
 fn float[] Field.default_values(&self) => self.defaults[:self.default_count];
 fn Field[] Block.field_list(&self) => self.fields[:self.field_count];
+fn Field[] Buffer.field_list(&self) => self.fields[:self.field_count];
 
 // ----------------------------------------------------------------- tokens
 

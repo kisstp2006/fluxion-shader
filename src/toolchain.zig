@@ -12,8 +12,9 @@
 //! of the suite, and the tests that need them report **skipped**, visibly,
 //! rather than passing.
 //!
-//! Each tool is looked for in the same three places, in this order: on
-//! `PATH`, in `%VULKAN_SDK%\Bin`, and in the SDK's default install directory.
+//! Each tool is looked for in the same places, in this order: `dxc` in the
+//! DXC package the build fetched for the DXIL target, then on `PATH`, in
+//! `%VULKAN_SDK%\Bin`, and in the SDK's default install directory.
 //! It is found by running it, since running it is the only way to know it can
 //! run.
 //!
@@ -26,6 +27,14 @@ const Io = std.Io;
 const testing = std.testing;
 
 const shader = @import("root.zig");
+const test_options = @import("test_options");
+
+/// The folder of the DXC the build fetched - `dxc.exe`, `dxcompiler.dll`
+/// and `dxil.dll` - or null where there is none.
+pub fn dxcDirectory() ?[:0]const u8 {
+    const folder = comptime std.fmt.comptimePrint("{s}", .{test_options.dxc_directory});
+    return if (folder.len == 0) null else folder;
+}
 
 pub const Tool = enum {
     spirv_val,
@@ -62,14 +71,17 @@ pub fn find(tool: Tool) ?[]const u8 {
     const exe = if (builtin.target.os.tag == .windows) ".exe" else "";
     const bare = keep.print("{s}{s}", .{ tool.stem(), exe }) catch return null;
 
-    var candidates: [3]?[]const u8 = .{ bare, null, null };
+    var candidates: [4]?[]const u8 = .{ null, bare, null, null };
+    if (tool == .dxc) {
+        if (dxcDirectory()) |folder| candidates[0] = keep.print("{s}{c}dxc{s}", .{ folder, std.Io.Dir.path.sep, exe }) catch null;
+    }
     if (testing.environ.getAlloc(keep, "VULKAN_SDK")) |sdk| {
-        candidates[1] = keep.print("{s}{c}Bin{c}{s}{s}", .{
+        candidates[2] = keep.print("{s}{c}Bin{c}{s}{s}", .{
             sdk, std.Io.Dir.path.sep, std.Io.Dir.path.sep, tool.stem(), exe,
         }) catch null;
     } else |_| {}
     if (builtin.target.os.tag == .windows) {
-        candidates[2] = keep.print("{s}\\{s}{s}", .{ default_sdk_bin, tool.stem(), exe }) catch null;
+        candidates[3] = keep.print("{s}\\{s}{s}", .{ default_sdk_bin, tool.stem(), exe }) catch null;
     }
 
     for (candidates) |candidate| {
@@ -301,6 +313,123 @@ pub fn checkShaderWith(
                 try labels.append(gpa, try a.print("dxc -T {s} on the {s} HLSL", .{ profile, stage.label }));
             }
         }
+    }
+
+    const outcomes = try runAll(gpa, tmp.dir, jobs.items);
+    defer freeOutcomes(gpa, outcomes);
+    var failed = false;
+    for (outcomes, labels.items) |outcome, label| {
+        if (outcome.ok) continue;
+        failed = true;
+        std.debug.print("\n`{s}`: {s} said no:\n{s}\n", .{ name, label, outcome.log });
+    }
+    if (failed) return error.ToolRejected;
+}
+
+/// Every stage, and what DXC calls its shader model 6.6 profile.
+const modern_stages = [_]struct { stage: shader.Stage, profile: []const u8 }{
+    .{ .stage = .vertex, .profile = "vs_6_6" },
+    .{ .stage = .fragment, .profile = "ps_6_6" },
+    .{ .stage = .compute, .profile = "cs_6_6" },
+    .{ .stage = .task, .profile = "as_6_6" },
+    .{ .stage = .mesh, .profile = "ms_6_6" },
+};
+
+/// Hold a shader with anything newer than a vertex and a fragment stage to
+/// everything that can be asked about it.
+///
+/// Always: the structure of every stage's SPIR-V, which is 1.5, and - when
+/// the build fetched DXC - its DXIL, which DXC compiled, validated and
+/// signed. And then, for each tool that is installed: `dxc` compiling every
+/// stage's HLSL 6.6, and its HLSL 5.0 where `hlsl_50` says there is one;
+/// `spirv-val` on every module under `--target-env vulkan1.3`; and
+/// `spirv-cross` turning every module back into Vulkan GLSL and HLSL 6.6.
+pub fn checkModern(gpa: std.mem.Allocator, name: []const u8, source: []const u8, hlsl_50: bool) !void {
+    const folder = dxcDirectory();
+    var targets: shader.target.Set = .modern;
+    if (hlsl_50) targets = targets.with(.hlsl_50);
+    if (folder != null) targets = targets.with(.dxil);
+
+    var log: Io.Writer.Allocating = .init(gpa);
+    defer log.deinit();
+    var module = shader.compileWith(gpa, source, &log.writer, .{ .targets = targets, .dxc_directory = folder }) catch |err| {
+        std.debug.print("\n`{s}` did not compile: {s}\n{s}\n", .{ name, @errorName(err), log.written() });
+        return err;
+    };
+    defer module.deinit();
+    const words = module.output(.spirv_vulkan).words;
+    const hlsl = module.output(.hlsl_66).text;
+
+    for (modern_stages) |each| {
+        if (!module.has(each.stage)) continue;
+        const stage_words = words.of(each.stage);
+        if (stage_words.len < 5 or stage_words[1] != shader.spirv.op.version_1_5) {
+            std.debug.print("\nthe {t} module of `{s}` is not SPIR-V 1.5\n", .{ each.stage, name });
+            return error.ToolRejected;
+        }
+        var problems: Io.Writer.Allocating = .init(gpa);
+        defer problems.deinit();
+        shader.spirv.check.verify(gpa, stage_words, &problems.writer) catch |err| {
+            std.debug.print("\nthe {t} module of `{s}` is malformed:\n{s}\n", .{ each.stage, name, problems.written() });
+            return err;
+        };
+        if (folder != null and !std.mem.startsWith(u8, module.output(.dxil).bytes.of(each.stage), "DXBC")) {
+            std.debug.print("\nthe {t} DXIL of `{s}` is not a DXIL container\n", .{ each.stage, name });
+            return error.ToolRejected;
+        }
+    }
+
+    const run_val = find(.spirv_val) != null;
+    const run_cross = find(.spirv_cross) != null;
+    const run_dxc = find(.dxc) != null;
+    if (!run_val and !run_cross and !run_dxc) return;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var jobs: std.ArrayList(Job) = .empty;
+    defer jobs.deinit(gpa);
+    var labels: std.ArrayList([]const u8) = .empty;
+    defer labels.deinit(gpa);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    for (modern_stages) |each| {
+        if (!module.has(each.stage)) continue;
+        const spv_name = try a.print("{t}.spv", .{each.stage});
+        try tmp.dir.writeFile(io, .{ .sub_path = spv_name, .data = std.mem.sliceAsBytes(words.of(each.stage)) });
+        const spv_path = try std.Io.Dir.path.join(a, &.{ root, spv_name });
+        if (run_val) {
+            try jobs.append(gpa, .{ .tool = .spirv_val, .args = try dupeArgs(a, &.{ "--target-env", "vulkan1.3", spv_path }) });
+            try labels.append(gpa, try a.print("spirv-val on the {t} module", .{each.stage}));
+        }
+        if (run_cross) {
+            const modes = [_][]const []const u8{ &.{"--vulkan-semantics"}, &.{ "--hlsl", "--shader-model", "66" } };
+            for (modes) |mode| {
+                const args = try a.alloc([]const u8, mode.len + 1);
+                args[0] = spv_path;
+                @memcpy(args[1..], mode);
+                try jobs.append(gpa, .{ .tool = .spirv_cross, .args = args });
+                try labels.append(gpa, try a.print("spirv-cross {s} on the {t} module", .{ mode[0], each.stage }));
+            }
+        }
+        if (run_dxc) {
+            const hlsl_name = try a.print("{t}.hlsl", .{each.stage});
+            try tmp.dir.writeFile(io, .{ .sub_path = hlsl_name, .data = hlsl.of(each.stage) });
+            const hlsl_path = try std.Io.Dir.path.join(a, &.{ root, hlsl_name });
+            const out_path = try std.Io.Dir.path.join(a, &.{ root, try a.print("{t}.dxil", .{each.stage}) });
+            try jobs.append(gpa, .{ .tool = .dxc, .args = try dupeArgs(a, &.{ "-T", each.profile, "-E", "main", "-HV", "2021", hlsl_path, "-Fo", out_path }) });
+            try labels.append(gpa, try a.print("dxc -T {s} on the {t} HLSL", .{ each.profile, each.stage }));
+        }
+    }
+    if (run_dxc and hlsl_50) {
+        const hlsl_path = try std.Io.Dir.path.join(a, &.{ root, "compute-50.hlsl" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "compute-50.hlsl", .data = module.hlsl.compute });
+        const out_path = try std.Io.Dir.path.join(a, &.{ root, "compute-50.bin" });
+        try jobs.append(gpa, .{ .tool = .dxc, .args = try dupeArgs(a, &.{ "-T", "cs_5_1", "-E", "main", hlsl_path, "-Fo", out_path }) });
+        try labels.append(gpa, "dxc -T cs_5_1 on the HLSL 5.0");
     }
 
     const outcomes = try runAll(gpa, tmp.dir, jobs.items);

@@ -80,11 +80,15 @@ enum {
     T_VOID, T_BOOL, T_INT, T_FLOAT, T_VEC2, T_VEC3, T_VEC4, T_MAT2, T_MAT3, T_MAT4, T_UINT,
     T_IVEC2, T_IVEC3, T_IVEC4, T_UVEC2, T_UVEC3, T_UVEC4,
     T_TEXTURE2D, T_TEXTURE2D_SHADOW, T_TEXTURE3D, T_TEXTURE2D_ARRAY, T_TEXTURE_CUBE,
-    T_COUNT
+    T_IMAGE2D, T_IMAGE3D, T_IMAGE2D_ARRAY,
+    T_COUNT, /* the types the source names; what follows never has a value */
+    T_STRUCT = T_COUNT, /* a buffer's element that is a struct: only its fields are read */
+    T_BUFFER,           /* a buffer, by name or out of a table: only its elements are read */
+    T_ALL
 };
-extern const char *const type_name[T_COUNT];  /* as the source spells it */
-extern const char *const type_glsl[T_COUNT];
-extern const char *const type_hlsl[T_COUNT];
+extern const char *const type_name[T_ALL];  /* as the source spells it */
+extern const char *const type_glsl[T_ALL];
+extern const char *const type_hlsl[T_ALL];
 int type_from_name(Str s); /* -1 for none */
 bool ty_scalar(int t);
 bool ty_vector(int t);     /* of floats */
@@ -93,6 +97,7 @@ bool ty_integer(int t);
 bool ty_any_vector(int t);
 bool ty_matrix(int t);
 bool ty_texture(int t);
+bool ty_image(int t);
 bool ty_numeric(int t);
 int ty_base(int t);        /* the scalar it is made of */
 int ty_vector_of(int base, uint32_t width); /* -1 for none */
@@ -101,7 +106,25 @@ uint32_t ty_dimension(int t);
 int ty_coordinate(int t);
 uint32_t ty_size_in_block(int t);
 uint32_t ty_align_in_block(int t);
+uint32_t ty_align_in_buffer(int t); /* std430 */
+int ty_image_place(int t);          /* the ivec an image's texel is chosen by */
 static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
+
+/* What a writable image holds, as the source spells it: the components it
+   reads and writes, and how each target names it. */
+enum {
+    F_RGBA32F, F_RGBA16F, F_RGBA8, F_RGBA8_SNORM, F_RG32F, F_RG16F, F_R32F, F_R16F, F_R11G11B10F, F_RGB10A2,
+    F_RGBA32UI, F_RG32UI, F_R32UI, F_RGBA32I, F_R32I,
+    F_COUNT
+};
+typedef struct Format {
+    const char *name, *hlsl; /* `rgba16f`; the template argument, `float4` */
+    uint8_t value;           /* the type a texel reads as */
+    uint8_t spirv;           /* SPIR-V's ImageFormat */
+    bool extended;           /* SPIR-V's StorageImageExtendedFormats */
+} Format;
+extern const Format formats[F_COUNT];
+int format_find(Str name); /* -1 for none */
 
 /* ------------------------------------------------------------------ tokens */
 
@@ -126,15 +149,37 @@ enum {
     B_EXP, B_LOG, B_EXP2, B_LOG2, B_SIGN, B_NORMALIZE, B_SATURATE, B_DDX, B_DDY,
     B_MIN, B_MAX, B_POW, B_MOD, B_STEP, B_ATAN2, B_REFLECT, B_CLAMP, B_MIX, B_SMOOTHSTEP,
     B_LENGTH, B_DISTANCE, B_DOT, B_CROSS, B_TRANSPOSE,
+    /* What a compute, task or mesh stage brings, and what a buffer or an
+       image says of itself. GLSL has none of them. */
+    B_BUFFER_LENGTH, B_IMAGE_SIZE,
+    B_ATOMIC_ADD, B_ATOMIC_MIN, B_ATOMIC_MAX, B_ATOMIC_AND, B_ATOMIC_OR, B_ATOMIC_XOR, B_ATOMIC_EXCHANGE,
+    B_ATOMIC_COMPARE_EXCHANGE,
+    B_GROUP_BARRIER, B_DEVICE_BARRIER, B_ALL_BARRIER,
+    B_SET_MESH_OUTPUTS, B_DISPATCH_MESH,
+    B_WAVE_LANE_COUNT, B_WAVE_LANE_INDEX, B_WAVE_IS_FIRST_LANE, B_WAVE_ANY, B_WAVE_ALL, B_WAVE_BALLOT,
+    B_WAVE_COUNT_BITS, B_WAVE_PREFIX_COUNT_BITS, B_WAVE_READ_FIRST, B_WAVE_READ_LANE, B_WAVE_SUM, B_WAVE_PRODUCT,
+    B_WAVE_MIN, B_WAVE_MAX, B_WAVE_AND, B_WAVE_OR, B_WAVE_XOR, B_WAVE_PREFIX_SUM, B_WAVE_PREFIX_PRODUCT,
     B_COUNT
 };
+/* The first builtin no GLSL has, and the first atomic, barrier and wave
+   operation, by which a call is known for one. */
+enum { B_FIRST_NEW = B_BUFFER_LENGTH };
+static inline bool builtin_atomic(int b) { return b >= B_ATOMIC_ADD && b <= B_ATOMIC_COMPARE_EXCHANGE; }
+static inline bool builtin_barrier(int b) { return b >= B_GROUP_BARRIER && b <= B_ALL_BARRIER; }
+static inline bool builtin_wave(int b) { return b >= B_WAVE_LANE_COUNT && b <= B_WAVE_PREFIX_PRODUCT; }
 /* How the arguments decide the result. */
-enum { TY_COMPONENTWISE, TY_UNIFORM_WIDTH, TY_REDUCE, TY_CROSS, TY_SAMPLE, TY_SAMPLE_LEVEL, TY_SAMPLE_COMPARE, TY_TEXEL_FETCH, TY_TEXTURE_SIZE, TY_MATRIX };
+enum {
+    TY_COMPONENTWISE, TY_UNIFORM_WIDTH, TY_REDUCE, TY_CROSS, TY_SAMPLE, TY_SAMPLE_LEVEL, TY_SAMPLE_COMPARE, TY_TEXEL_FETCH,
+    TY_TEXTURE_SIZE, TY_MATRIX,
+    TY_BUFFER_LENGTH, TY_IMAGE_SIZE, TY_ATOMIC, TY_NOTHING, TY_COUNTS, TY_WAVE_QUERY, TY_WAVE_VOTE, TY_WAVE_VALUE,
+    TY_WAVE_BITS
+};
 /* How SPIR-V writes one: a GLSL.std.450 instruction, one by arity, a core
    opcode, or a short program of the emitter's. */
 enum { L_EXT, L_EXT_BY_ARITY, L_CORE, L_RECIPE };
 typedef struct Builtin {
     const char *name;
+    uint8_t length; /* of `name`, so a lookup passes over a row by a byte */
     uint8_t min_args, max_args, typing;
     /* A text column: null for the source's own name, a name, or a template
        when it has `{`; `glsl2`/`hlsl2` is the name for two arguments. */
@@ -158,7 +203,10 @@ enum { A_SET = 0 };
 enum {
     BIND_LOCAL, BIND_ATTRIBUTE, BIND_VARYING, BIND_UNIFORM_FIELD, BIND_TEXTURE, BIND_CONSTANT, BIND_PRIVATE,
     BIND_POSITION, BIND_TARGET, BIND_VERTEX_INDEX, BIND_INSTANCE_INDEX, BIND_FRAG_DEPTH, BIND_FRAG_COORD,
-    BIND_FRONT_FACING
+    BIND_FRONT_FACING,
+    BIND_BUFFER, BIND_IMAGE, BIND_SHARED, BIND_PAYLOAD,
+    BIND_GLOBAL_ID, BIND_GROUP_ID, BIND_LOCAL_ID, BIND_LOCAL_INDEX, /* a group's thread, in that order */
+    BIND_INDICES, BIND_CULL_PRIMITIVE                               /* a mesh stage's primitives */
 };
 enum { CALL_UNRESOLVED, CALL_BUILTIN, CALL_CONSTRUCT, CALL_USER };
 
@@ -192,7 +240,19 @@ struct Stmt {
     Body other;    /* `else` */
 };
 
-typedef struct Global { Str name; uint8_t ty; uint32_t slot, offset; } Global; /* attribute (slot: location), varying, texture, private, parameter */
+/* An attribute (slot: its location), a varying, a texture, a private value,
+   a parameter, a buffer, an image, a shared value or one of the payload. */
+typedef struct Global {
+    Str name;
+    uint8_t ty;           /* a buffer's element: a value's type, or T_STRUCT */
+    uint8_t format;       /* an image's F_* */
+    bool writable;        /* a buffer that is not `readonly` */
+    bool bindless;        /* `name[]`: a table of them, and `slot` which table */
+    uint32_t slot, offset;
+    uint32_t count;       /* a shared or payload array's elements; 0 for one value */
+    uint32_t structure;   /* a buffer's struct, when `ty` is T_STRUCT */
+    uint32_t byte_offset; /* where a payload value starts in the payload */
+} Global;
 typedef struct Field {
     Str name;
     uint8_t ty;
@@ -202,23 +262,54 @@ typedef struct Field {
     uint32_t nvalues;
 } Field;
 typedef struct Block { Str name; uint32_t slot, size, offset; Field *fields; uint32_t nfields; } Block;
+/* A buffer's element, laid out under std430: `size` apart in the buffer. */
+typedef struct Struct { Str name; uint32_t size, align, offset; Field *fields; uint32_t nfields; } Struct;
 typedef struct Constant { Str name; uint8_t ty; Expr *value; uint32_t offset; } Constant;
 typedef struct Function { Str name; uint8_t returns; Global *params; uint32_t nparams; Body body; uint32_t offset; } Function;
-typedef struct Stage { Body body; uint32_t offset; bool present; } Stage;
+/* The stages, in the order a module lists them; and a function, which is
+   checked as part of none. */
+enum { WHERE_VERTEX, WHERE_FRAGMENT, WHERE_COMPUTE, WHERE_TASK, WHERE_MESH, STAGE_COUNT, WHERE_FUNCTION = STAGE_COUNT };
+static inline bool stage_has_group(int stage) { return stage == WHERE_COMPUTE || stage == WHERE_TASK || stage == WHERE_MESH; }
+extern const char *const stage_name[STAGE_COUNT];
+enum { TOPOLOGY_TRIANGLES, TOPOLOGY_LINES };
+typedef struct Stage {
+    Body body;
+    uint32_t offset;
+    bool present;
+    uint32_t threads[3];              /* a group's size, for a compute, task or mesh stage */
+    uint32_t vertices, primitives;    /* the most a mesh stage writes */
+    uint8_t topology;
+} Stage;
+
+/* What makes a shader one only HLSL 6.6 and SPIR-V 1.5 can say, as bits: the
+   first of each is where a target that cannot say it points. */
+enum {
+    USES_COMPUTE, USES_TASK, USES_MESH, USES_BUFFER, USES_IMAGE, USES_SHARED, USES_ATOMIC, USES_BARRIER, USES_WAVE,
+    USES_BINDLESS, USES_COUNT
+};
+#define USES(bit) (1u << (bit))
+/* What shader model 5.0 has none of. */
+#define USES_MODEL_6 (USES(USES_TASK) | USES(USES_MESH) | USES(USES_WAVE) | USES(USES_BINDLESS))
+extern const char *const uses_name[USES_COUNT];
 
 typedef struct Program {
-    Global *attributes, *varyings, *textures, *privates;
+    Global *attributes, *varyings, *textures, *privates, *buffers, *images, *shared, *payload;
     Block *blocks;
+    Struct *structs;
     Constant *constants;
     Function *functions;
-    uint32_t nattributes, nvaryings, ntextures, nprivates, nblocks, nconstants, nfunctions;
-    Stage vertex, fragment;
+    uint32_t nattributes, nvaryings, ntextures, nprivates, nbuffers, nimages, nshared, npayload, nblocks, nstructs,
+        nconstants, nfunctions;
+    Stage stages[STAGE_COUNT];
     bool depth_only;
+    uint32_t uses;                     /* USES() bits */
+    uint32_t uses_at[USES_COUNT];      /* where each was first seen */
+    uint32_t payload_size, shared_size;
+    uint8_t *reach;                    /* per function, a bit per stage that calls it, once reach_functions ran */
+    bool reached;
 } Program;
 
 /* ---------------------------------------------------------------- compile */
-
-enum { WHERE_VERTEX, WHERE_FRAGMENT, WHERE_FUNCTION };
 
 /* As fx_shader_token is, so the API hands the lexer its caller's array. */
 typedef struct Token { uint32_t kind, offset, len; } Token;
@@ -242,23 +333,34 @@ static inline bool oom(Ctx *c) { return c->oom || c->scratch->failed || c->keep-
 uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what);
 bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out);
 void check(Ctx *c, Program *p); /* reports; c->count says how it went */
+void reach_functions(Program *p); /* fills p->reach, once; after check */
 bool writes_to(const Body *b, int binding);
+/* Every expression of a body, its parts after it, to `visit`. */
+typedef void (*Visit)(void *context, const Expr *x);
+void walk_body(Body b, Visit visit, void *context);
 
-/* The text targets' shared walk: one writer, GLSL's or HLSL's. */
-typedef struct E { const Program *p; Buf *w; int stage; bool hlsl; uint32_t depth; } E;
+/* The text targets' shared walk: one writer, GLSL's or HLSL's, and for HLSL
+   the shader model, 50 or 66. */
+typedef struct E { const Program *p; Buf *w; int stage; bool hlsl; uint32_t depth; uint32_t model; uint32_t temp; } E;
 void text_put_n(Buf *w, int n, ...);
 #define PUT(w, ...) text_put_n((w), (int)(sizeof((const char *[]){ __VA_ARGS__ }) / sizeof(const char *)), __VA_ARGS__)
 const char *text_precision(int t);
 void text_body(E *e, Body b);
 void text_declarations(E *e, const char *constant, const char *private_); /* constants, then privates */
-void text_functions(E *e);                                                 /* prototypes, then bodies */
+void text_functions(E *e, bool reached_only);                              /* prototypes, then bodies */
+const Expr *base_name(const Expr *e); /* the name under fields and elements */
 
 void emit_glsl(const Program *p, int stage, bool es, Buf *out);
-void emit_hlsl(const Program *p, int stage, Buf *out);
+void emit_hlsl(const Program *p, int stage, uint32_t model, uint32_t bindless_space, Buf *out);
 /* One stage's words, or null with *reason when SPIR-V cannot say it. */
 typedef struct Spirv Spirv; /* what one compile keeps between stages */
-const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, uint32_t uniform_set,
-                           uint32_t texture_set, bool names, size_t *count, const char **reason);
+typedef struct SpirvSets { uint32_t uniform, texture, storage, bindless; } SpirvSets;
+const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, SpirvSets sets, bool names,
+                           size_t *count, const char **reason);
+/* One stage's HLSL 6.6 as DXIL, by DXC: the bytes in `keep`, or null with
+   *reason, which may be DXC's own words in `keep`. */
+const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, size_t *count,
+                         const char **reason);
 
 /* Numbers as the source writes them. */
 bool parse_f32(Str s, float *out);

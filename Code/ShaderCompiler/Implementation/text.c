@@ -72,14 +72,75 @@ static void name(E *e, const Expr *x) {
         case BIND_FRAG_DEPTH: put(w, "fluxion_depth"); return;
         case BIND_FRAG_COORD: put(w, "fluxion_in.fluxion_position.xy"); return;
         case BIND_FRONT_FACING: put(w, "fluxion_front_facing"); return;
+        case BIND_PAYLOAD: put(w, "fluxion_payload."); break;
+        case BIND_GLOBAL_ID: put(w, "fluxion_global_id"); return;
+        case BIND_GROUP_ID: put(w, "fluxion_group_id"); return;
+        case BIND_LOCAL_ID: put(w, "fluxion_local_id"); return;
+        case BIND_LOCAL_INDEX: put(w, "fluxion_local_index"); return;
+        case BIND_INDICES: put(w, "fluxion_indices"); return;
         }
     }
     put_str(w, x->text);
 }
 
+/* Whether `x` is an element of a table of textures or buffers. */
+static bool table_element(const Program *p, const Expr *x) {
+    if (x->kind != E_INDEX || x->x->kind != E_NAME) return false;
+    const Expr *base = x->x;
+    return (base->bind == BIND_TEXTURE && p->textures[base->a].bindless) || (base->bind == BIND_BUFFER && p->buffers[base->a].bindless);
+}
+
+/* `name[NonUniformResourceIndex(i)]`, with `suffix` after the name: a table
+   is indexed by whatever a thread has, and HLSL wants to be told. */
+static void table_entry(E *e, const Expr *x, const char *suffix) {
+    put_str(e->w, x->x->text);
+    PUT(e->w, suffix, "[NonUniformResourceIndex(");
+    expression(e, x->y);
+    put(e->w, ")]");
+}
+
+/* HLSL's elements that are not written as they read: a table's, and a mesh
+   stage's vertex or primitive, which is a struct in an array. */
+static bool hlsl_element(E *e, const Expr *x) {
+    const Expr *base = x->x;
+    if (table_element(e->p, x)) {
+        table_entry(e, x, "");
+        return true;
+    }
+    if (e->stage != WHERE_MESH || base->kind != E_NAME) return false;
+    bool vertex = base->bind == BIND_POSITION || base->bind == BIND_VARYING;
+    if (!vertex && base->bind != BIND_CULL_PRIMITIVE) return false;
+    put(e->w, vertex ? "fluxion_vertices[" : "fluxion_primitives[");
+    expression(e, x->y);
+    put(e->w, "].");
+    if (base->bind == BIND_VARYING) put_str(e->w, base->text);
+    else put(e->w, vertex ? "fluxion_position" : "fluxion_cull");
+    return true;
+}
+
+/* What HLSL asks a helper for: a buffer's length, an image's size, and a
+   texture's out of a table. */
+static bool hlsl_measure(E *e, const Expr *x) {
+    if (x->a != B_BUFFER_LENGTH && x->a != B_IMAGE_SIZE && x->a != B_TEXTURE_SIZE) return false;
+    const Expr *arg = x->args[0];
+    bool table = table_element(e->p, arg);
+    if (x->a == B_TEXTURE_SIZE && !table) return false;
+    put(e->w, x->a == B_BUFFER_LENGTH ? "fluxion_length_" : x->a == B_IMAGE_SIZE ? "fluxion_image_size_" : "fluxion_size_");
+    put_str(e->w, base_name(arg)->text);
+    put_c(e->w, '(');
+    if (table) expression(e, arg->y);
+    if (x->a == B_TEXTURE_SIZE) {
+        put_bytes(e->w, ", ", 2);
+        expression(e, x->args[1]);
+    }
+    put_c(e->w, ')');
+    return true;
+}
+
 /* A builtin, as its row's column for this language says: the source's name,
    another name, or a template with `{0}` where the first argument goes. */
 static void builtin_call(E *e, const Expr *x) {
+    if (e->hlsl && hlsl_measure(e, x)) return;
     const Builtin *b = &builtins[x->a];
     const char *spell = e->hlsl ? (x->nargs == 2 && b->hlsl2 ? b->hlsl2 : b->hlsl) : b->glsl;
     if (!spell) spell = b->name;
@@ -91,10 +152,19 @@ static void builtin_call(E *e, const Expr *x) {
         put_c(e->w, ')');
         return;
     }
+    static const char sampler[] = "_sampler";
     for (const char *c = spell; *c; c++) {
         if (c[0] == '{' && c[1] >= '0' && c[1] <= '9' && c[1] && c[2] == '}') {
-            expression(e, x->args[c[1] - '0']);
+            const Expr *arg = x->args[c[1] - '0'];
             c += 2;
+            /* A table's texture and its sampler are each chosen by the index. */
+            unsigned matched = 0;
+            if (e->hlsl && table_element(e->p, arg))
+                while (matched < sizeof sampler - 1 && c[1 + matched] == sampler[matched]) matched++;
+            if (matched == sizeof sampler - 1) {
+                table_entry(e, arg, sampler);
+                c += matched;
+            } else expression(e, arg);
         } else put_c(e->w, *c);
     }
 }
@@ -130,6 +200,7 @@ static void expression(E *e, const Expr *x) {
         put_c(w, ')');
         break;
     case E_INDEX:
+        if (e->hlsl && hlsl_element(e, x)) break;
         expression(e, x->x);
         put_c(w, '[');
         expression(e, x->y);
@@ -186,6 +257,55 @@ static void assignment(E *e, const Assign *a) {
 }
 
 
+/* An atomic, which HLSL writes as a statement handing back what was there
+   through its last argument: into the declared name, the local assigned to,
+   or a temporary. */
+static bool hlsl_atomic(E *e, const Stmt *s) {
+    if (!e->hlsl) return false;
+    const Expr *call = s->kind == S_EXPRESSION ? s->expr : s->kind == S_DECLARE ? s->decl.value : s->kind == S_ASSIGN && s->assign.op == A_SET ? s->assign.value : 0;
+    if (!call || call->kind != E_CALL || call->call != CALL_BUILTIN || !builtin_atomic((int)call->a)) return false;
+    Buf *w = e->w;
+    const char *type = type_hlsl[call->ty];
+    bool exchange = call->a == B_ATOMIC_EXCHANGE, compare = call->a == B_ATOMIC_COMPARE_EXCHANGE;
+    const Expr *target = s->kind == S_ASSIGN ? s->assign.target : 0;
+    bool direct = target && target->kind == E_NAME && (target->bind == BIND_LOCAL || target->bind == BIND_PRIVATE);
+    bool temporary = (s->kind == S_EXPRESSION && exchange) || (target && !direct);
+    uint32_t temp = e->temp++;
+    if (s->kind == S_DECLARE) {
+        PUT(w, type, " ");
+        put_str(w, s->decl.name);
+        put(w, ";\n");
+        indent(e);
+    } else if (temporary) {
+        PUT(w, type, " fluxion_atomic");
+        put_u(w, temp);
+        put(w, ";\n");
+        indent(e);
+    }
+    put(w, s->kind == S_EXPRESSION && compare ? "InterlockedCompareStore" : builtins[call->a].hlsl);
+    put_c(w, '(');
+    arguments(e, call->args, call->nargs);
+    if (s->kind == S_DECLARE) {
+        put_bytes(w, ", ", 2);
+        put_str(w, s->decl.name);
+    } else if (temporary) {
+        put(w, ", fluxion_atomic");
+        put_u(w, temp);
+    } else if (direct) {
+        put_bytes(w, ", ", 2);
+        expression(e, target);
+    }
+    put(w, ");\n");
+    if (target && !direct) {
+        indent(e);
+        expression(e, target);
+        put(w, " = fluxion_atomic");
+        put_u(w, temp);
+        put(w, ";\n");
+    }
+    return true;
+}
+
 static void nested(E *e, Body b) {
     e->depth++;
     text_body(e, b);
@@ -204,6 +324,7 @@ static void declaration(E *e, const Declare *d) {
 static void statement(E *e, const Stmt *s) {
     Buf *w = e->w;
     indent(e);
+    if (hlsl_atomic(e, s)) return;
     switch (s->kind) {
     case S_DECLARE: declaration(e, &s->decl); put(w, ";\n"); break;
     case S_ASSIGN: assignment(e, &s->assign); put(w, ";\n"); break;
@@ -293,16 +414,20 @@ void text_declarations(E *e, const char *constant, const char *private_) {
     if (p->nprivates) put_c(w, '\n');
 }
 
-void text_functions(E *e) {
+void text_functions(E *e, bool reached_only) {
     const Program *p = e->p;
-    if (!p->nfunctions) return;
+    uint32_t written = 0;
+    for (uint32_t i = 0; i < p->nfunctions; i++) written += !reached_only || (p->reach[i] & (1u << e->stage));
+    if (!written) return;
     /* Prototypes first, so a function may call one declared after it. */
     for (uint32_t i = 0; i < p->nfunctions; i++) {
+        if (reached_only && !(p->reach[i] & (1u << e->stage))) continue;
         signature(e, &p->functions[i]);
         put(e->w, ";\n");
     }
     put_c(e->w, '\n');
     for (uint32_t i = 0; i < p->nfunctions; i++) {
+        if (reached_only && !(p->reach[i] & (1u << e->stage))) continue;
         signature(e, &p->functions[i]);
         put(e->w, " {\n");
         text_body(e, p->functions[i].body);

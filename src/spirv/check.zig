@@ -74,8 +74,8 @@ pub fn verify(gpa: Allocator, words: []const u32, log: *std.Io.Writer) Error!voi
         log.print("the first word is 0x{x}, not the magic number 0x{x}\n", .{ words[0], op.magic }) catch {};
         problems += 1;
     }
-    if (words[1] != op.version_1_0) {
-        log.print("the version is 0x{x}; this library writes SPIR-V 1.0, 0x{x}\n", .{ words[1], op.version_1_0 }) catch {};
+    if (words[1] != op.version_1_0 and words[1] != op.version_1_5) {
+        log.print("the version is 0x{x}; this library writes SPIR-V 1.0, 0x{x}, and 1.5, 0x{x}\n", .{ words[1], op.version_1_0, op.version_1_5 }) catch {};
         problems += 1;
     }
     if (words[4] != 0) {
@@ -272,7 +272,7 @@ pub fn verify(gpa: Allocator, words: []const u32, log: *std.Io.Writer) Error!voi
 
 fn isTerminator(opcode: op.Op) bool {
     return switch (opcode) {
-        .branch, .branch_conditional, .@"return", .return_value, .kill, .@"unreachable" => true,
+        .branch, .branch_conditional, .@"return", .return_value, .kill, .@"unreachable", .emit_mesh_tasks => true,
         else => false,
     };
 }

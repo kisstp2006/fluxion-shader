@@ -1,0 +1,19 @@
+// A picture's brightness counted into bins: shared memory, atomics on it and
+// on a buffer, barriers between, and an image read texel by texel.
+image2d rgba8 picture : 0;
+buffer uint bins : 1;
+shared uint local_bins[256];
+
+compute(16, 16) {
+    local_bins[local_index] = 0u;
+    group_barrier();
+    ivec2 at = ivec2(global_id.xy);
+    ivec2 size = image_size(picture);
+    if (at.x < size.x && at.y < size.y) {
+        vec4 colour = picture[at];
+        float brightness = clamp(dot(colour.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        atomic_add(local_bins[uint(brightness * 255.0)], 1u);
+    }
+    group_barrier();
+    atomic_add(bins[local_index], local_bins[local_index]);
+}

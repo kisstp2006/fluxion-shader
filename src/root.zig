@@ -6,7 +6,8 @@
 //! are targets: as GLSL 3.30 core, as GLSL ES 3.00 and as HLSL for shader
 //! model 5.0 - which are what [Fluxion RHI](https://github.com/kisstp2006/fluxion-rhi)'s
 //! OpenGL, WebGL and Direct3D backends take - and, when asked for, as SPIR-V
-//! for Vulkan. Beside them come the numbers a pipeline is described with -
+//! for Vulkan, as HLSL for shader model 6.6 and, through DXC, as DXIL for
+//! Direct3D 12. Beside them come the numbers a pipeline is described with -
 //! which location an attribute is at, which slot a block is bound to, where
 //! each of its fields starts - so that they are written once, in the shader,
 //! and read back rather than repeated.
@@ -52,7 +53,7 @@
 //! emitted, so a mistake is a message with a line and a column on it rather
 //! than something a driver says later in a language the author did not write.
 //!
-//! **The compiler is C.** The lexer, the parser, the checker and the four
+//! **The compiler is C.** The lexer, the parser, the checker and the
 //! emitters are the C core in `Code/ShaderCompiler` - which the C3 module and
 //! the C# binding are too, so every language writes the same bytes for the
 //! same source - and this module is the Zig API over it. `compileWith`
@@ -67,14 +68,16 @@
 //! const spirv = module.output(.spirv_vulkan).words; // .vertex, .fragment: []const u32
 //! ```
 //!
-//! **SPIR-V is Vulkan 1.0's.** One module per stage, SPIR-V 1.0, capability
-//! `Shader`, entry point `main`, and nothing that needs a later version or an
-//! extension. What `spirv` does with an attribute, a varying, a block and a
-//! texture is a pure function of its kind and its slot, and is written down in
-//! the C core's `spirv.c`.
+//! **SPIR-V is Vulkan 1.0's, until a shader wants more.** One module per
+//! stage, SPIR-V 1.0, capability `Shader`, entry point `main`; a compute, task
+//! or mesh stage, a buffer, an image, shared memory, an atomic, a barrier, a
+//! wave operation or a table makes it SPIR-V 1.5, for Vulkan 1.2, and GLSL
+//! refuses it. What `spirv` does with each resource is a pure function of its
+//! kind and its slot, and is written down in the C core's `spirv.c`.
 //!
-//! **It does not have everything.** No arrays outside a uniform block, no
-//! structs, no integer vectors, no matrix literals, no compute stage. Most of those are left out
+//! **It does not have everything.** No arrays outside a uniform block, shared
+//! memory and the payload, no struct but a buffer's element, no matrix
+//! literals. Most of those are left out
 //! for one reason: they are where GLSL and HLSL stop agreeing, and a library
 //! that emitted both from one description would be promising something it
 //! could not keep. The README names each one and why.
@@ -112,9 +115,16 @@ pub const Attribute = Module.Attribute;
 pub const Block = Module.Block;
 pub const Field = Module.Field;
 pub const Texture = Module.Texture;
+pub const Buffer = Module.Buffer;
+pub const Image = Module.Image;
 pub const Sources = Module.Sources;
 pub const Words = Module.Words;
+pub const Binaries = Module.Binaries;
 pub const Output = Module.Output;
+/// A stage, by number. See `target.Stage`.
+pub const Stage = target.Stage;
+/// What a writable image holds. See `ast`.
+pub const ImageFormat = ast.ImageFormat;
 
 /// What `compileWith` is asked for: which targets, and how SPIR-V is laid out.
 pub const Options = target.Options;
@@ -169,11 +179,14 @@ pub fn compileWith(
     const allocator = try keep.create(Allocator);
     allocator.* = gpa;
     const handle = try run(allocator, source, .{
-        .targets = @truncate(options.targets.bits & c.FX_SHADER_ALL_TARGETS),
+        .targets = @truncate(options.targets.bits & ((1 << target.count) - 1)),
         .uniform_set = options.binding.uniform_set,
         .texture_set = options.binding.texture_set,
         .debug_names = @intFromBool(options.debug_names),
         .depth_only = @intFromBool(options.depth_only),
+        .storage_set = options.binding.storage_set,
+        .bindless_set = options.binding.bindless_set,
+        .dxc_directory = if (options.dxc_directory) |d| d.ptr else null,
     });
     errdefer c.fx_shader_free(handle);
     const m = handle.*;
@@ -185,12 +198,25 @@ pub fn compileWith(
     const outputs = try keep.alloc(Output, target.count);
     for (outputs, m.outputs) |*slot, o| slot.* = switch (o.kind) {
         c.FX_SHADER_OUTPUT_TEXT => .{ .text = .{
-            .vertex = @as([*:0]const u8, @ptrCast(o.vertex.?))[0..o.vertex_length :0],
-            .fragment = @as([*:0]const u8, @ptrCast(o.fragment.?))[0..o.fragment_length :0],
+            .vertex = text(o.vertex, o.vertex_length),
+            .fragment = text(o.fragment, o.fragment_length),
+            .compute = text(o.compute, o.compute_length),
+            .task = text(o.task, o.task_length),
+            .mesh = text(o.mesh, o.mesh_length),
         } },
         c.FX_SHADER_OUTPUT_WORDS => .{ .words = .{
-            .vertex = @as([*]const u32, @ptrCast(@alignCast(o.vertex.?)))[0..o.vertex_length],
-            .fragment = @as([*]const u32, @ptrCast(@alignCast(o.fragment.?)))[0..o.fragment_length],
+            .vertex = words(o.vertex, o.vertex_length),
+            .fragment = words(o.fragment, o.fragment_length),
+            .compute = words(o.compute, o.compute_length),
+            .task = words(o.task, o.task_length),
+            .mesh = words(o.mesh, o.mesh_length),
+        } },
+        c.FX_SHADER_OUTPUT_BYTES => .{ .bytes = .{
+            .vertex = bytes(o.vertex, o.vertex_length),
+            .fragment = bytes(o.fragment, o.fragment_length),
+            .compute = bytes(o.compute, o.compute_length),
+            .task = bytes(o.task, o.task_length),
+            .mesh = bytes(o.mesh, o.mesh_length),
         } },
         else => .none,
     };
@@ -220,7 +246,34 @@ pub fn compileWith(
         .shadow = from.type == c.FX_SHADER_TEXTURE2D_SHADOW,
         .volume = from.type == c.FX_SHADER_TEXTURE3D,
         .layered = from.type == c.FX_SHADER_TEXTURE2D_ARRAY,
+        .bindless = from.bindless != 0,
     };
+    const buffers = try keep.alloc(Buffer, m.buffer_count);
+    for (buffers, m.buffers[0..m.buffer_count]) |*b, from| {
+        const fields = try keep.alloc(Field, from.field_count);
+        if (from.fields) |given| for (fields, given[0..from.field_count]) |*f, field| {
+            f.* = .{ .name = string(field.name), .ty = @fromBackingInt(@intCast(field.type)), .count = field.count, .offset = field.offset };
+        };
+        b.* = .{
+            .name = string(from.name),
+            .slot = from.slot,
+            .writable = from.writable != 0,
+            .bindless = from.bindless != 0,
+            .ty = if (from.struct_name.len == 0) @fromBackingInt(@intCast(from.type)) else null,
+            .stride = from.stride,
+            .struct_name = string(from.struct_name),
+            .fields = fields,
+        };
+    }
+    const images = try keep.alloc(Image, m.image_count);
+    for (images, m.images[0..m.image_count]) |*i, from| i.* = .{
+        .name = string(from.name),
+        .slot = from.slot,
+        .ty = @fromBackingInt(@intCast(from.type)),
+        .format = @fromBackingInt(@intCast(from.format)),
+    };
+    var groups: [target.stage_count][3]u32 = undefined;
+    for (&groups, m.groups) |*g, from| g.* = .{ from.x, from.y, from.z };
 
     const none: Sources = .{ .vertex = "", .fragment = "" };
     return .{
@@ -236,13 +289,27 @@ pub fn compileWith(
         .attributes = attributes,
         .blocks = blocks,
         .textures = textures,
+        .buffers = buffers,
+        .images = images,
+        .stage_bits = @intCast(m.stages),
+        .groups = groups,
+        .mesh = .{
+            .vertices = m.mesh_vertices,
+            .primitives = m.mesh_primitives,
+            .topology = if (m.mesh_topology == c.FX_SHADER_LINES) .lines else .triangles,
+        },
+        .shared_bytes = m.shared_bytes,
+        .payload_bytes = m.payload_bytes,
+        .spirv_version = m.spirv_version,
     };
 }
 
 /// What is wrong with `source`, each message as data: the source checked
 /// and nothing written. In memory from `arena`.
 pub fn problems(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.Error![]const service.Problem {
-    const handle = run(&gpa, source, .{ .targets = 0, .uniform_set = 0, .texture_set = 1, .debug_names = 0, .depth_only = 0 }) catch |err| switch (err) {
+    var options = c.fx_shader_default_options();
+    options.targets = 0;
+    const handle = run(&gpa, source, options) catch |err| switch (err) {
         error.CompileFailed => unreachable,
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -259,6 +326,19 @@ pub fn problems(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.
 
 fn string(s: c.fx_shader_string) []const u8 {
     return if (s.len == 0) "" else s.ptr[0..s.len];
+}
+
+/// One stage of an output, or nothing for a stage the source has not.
+fn text(ptr: ?*const anyopaque, len: usize) [:0]const u8 {
+    return if (ptr) |p| @as([*:0]const u8, @ptrCast(p))[0..len :0] else "";
+}
+
+fn words(ptr: ?*const anyopaque, len: usize) []const u32 {
+    return if (ptr) |p| @as([*]const u32, @ptrCast(@alignCast(p)))[0..len] else &.{};
+}
+
+fn bytes(ptr: ?*const anyopaque, len: usize) []const u8 {
+    return if (ptr) |p| @as([*]const u8, @ptrCast(p))[0..len] else &.{};
 }
 
 /// One run of the C core, with `gpa` as its allocator: a module, or why not.
@@ -302,4 +382,5 @@ test {
     _ = @import("golden_test.zig");
     _ = spirv.check;
     _ = @import("spirv_test.zig");
+    _ = @import("stages_test.zig");
 }

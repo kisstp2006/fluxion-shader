@@ -8,6 +8,8 @@ namespace Fluxion.ShaderCompiler;
 internal static unsafe partial class Native
 {
     private const string Lib = "fluxion_shader";
+    internal const int TargetCount = 6, StageCount = 5, GroupSize = 3;
+    internal const uint TextOutput = 1, WordsOutput = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct fx_shader_allocator
@@ -19,7 +21,8 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct fx_shader_options
     {
-        internal uint targets, uniform_set, texture_set, debug_names, depth_only;
+        internal uint targets, uniform_set, texture_set, debug_names, depth_only, storage_set, bindless_set;
+        internal byte* dxc_directory;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -37,6 +40,22 @@ internal static unsafe partial class Native
         internal nuint vertex_length;
         internal void* fragment;
         internal nuint fragment_length;
+        internal void* compute;
+        internal nuint compute_length;
+        internal void* task;
+        internal nuint task_length;
+        internal void* mesh;
+        internal nuint mesh_length;
+
+        /// <summary>A stage's writing, by fx_shader_stage number; null for one it did not write.</summary>
+        internal readonly (nint Data, nuint Length) Stage(int stage) => stage switch
+        {
+            0 => ((nint)vertex, vertex_length),
+            1 => ((nint)fragment, fragment_length),
+            2 => ((nint)compute, compute_length),
+            3 => ((nint)task, task_length),
+            _ => ((nint)mesh, mesh_length),
+        };
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -67,7 +86,24 @@ internal static unsafe partial class Native
     internal struct fx_shader_texture
     {
         internal fx_shader_string name;
-        internal uint slot, type;
+        internal uint slot, type, bindless;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_buffer
+    {
+        internal fx_shader_string name;
+        internal uint slot, writable, bindless, type, stride;
+        internal fx_shader_string struct_name;
+        internal fx_shader_field* fields;
+        internal nuint field_count;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_image
+    {
+        internal fx_shader_string name;
+        internal uint slot, type, format;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -81,7 +117,7 @@ internal static unsafe partial class Native
     internal struct fx_shader_module
     {
         internal uint status;
-        internal fx_shader_output output0, output1, output2, output3;
+        internal fx_shader_output output0, output1, output2, output3, output4, output5;
         internal fx_shader_attribute* attributes;
         internal nuint attribute_count;
         internal fx_shader_block* blocks;
@@ -91,6 +127,13 @@ internal static unsafe partial class Native
         internal fx_shader_string log;
         internal fx_shader_problem* problems;
         internal nuint problem_count;
+        internal uint stages;
+        internal fixed uint groups[StageCount * GroupSize];
+        internal uint mesh_vertices, mesh_primitives, mesh_topology, shared_bytes, payload_bytes, spirv_version;
+        internal fx_shader_buffer* buffers;
+        internal nuint buffer_count;
+        internal fx_shader_image* images;
+        internal nuint image_count;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -5,18 +5,39 @@ using static Fluxion.ShaderCompiler.Native;
 namespace Fluxion.ShaderCompiler;
 
 /// <summary>The outputs, by number: fx_shader_target.</summary>
-public enum ShaderTarget : uint { Glsl330 = 0, GlslEs300 = 1, Hlsl50 = 2, SpirvVulkan = 3 }
+public enum ShaderTarget : uint { Glsl330 = 0, GlslEs300 = 1, Hlsl50 = 2, SpirvVulkan = 3, Hlsl66 = 4, Dxil = 5 }
 
-/// <summary>Which targets a compile writes, as bits.</summary>
+/// <summary>
+/// Which targets a compile writes, as bits. All is the four every shader of a vertex and a fragment stage has;
+/// Modern the two that say every stage and resource; Dxil is DXC's compile of Hlsl66, on Windows.
+/// </summary>
 [Flags]
-public enum ShaderTargets : uint { None = 0, Glsl330 = 1, GlslEs300 = 2, Hlsl50 = 4, SpirvVulkan = 8, All = 0xF }
+public enum ShaderTargets : uint
+{
+    None = 0, Glsl330 = 1, GlslEs300 = 2, Hlsl50 = 4, SpirvVulkan = 8, Hlsl66 = 16, Dxil = 32,
+    All = Glsl330 | GlslEs300 | Hlsl50 | SpirvVulkan, Modern = SpirvVulkan | Hlsl66,
+}
+
+/// <summary>The stages, by number: fx_shader_stage. Task is Direct3D's amplification stage.</summary>
+public enum ShaderStage : uint { Vertex, Fragment, Compute, Task, Mesh }
+
+[Flags]
+public enum ShaderStages : uint { None = 0, Vertex = 1, Fragment = 2, Compute = 4, Task = 8, Mesh = 16 }
 
 /// <summary>Every type the language has: fx_shader_type.</summary>
 public enum ShaderType : uint
 {
     Void, Bool, Int, Float, Vec2, Vec3, Vec4, Mat2, Mat3, Mat4, Uint, IVec2, IVec3, IVec4, UVec2, UVec3, UVec4,
-    Texture2D, Texture2DShadow, Texture3D, Texture2DArray, TextureCube,
+    Texture2D, Texture2DShadow, Texture3D, Texture2DArray, TextureCube, Image2D, Image3D, Image2DArray,
 }
+
+/// <summary>What a writable image holds: fx_shader_image_format.</summary>
+public enum ShaderImageFormat : uint
+{
+    Rgba32F, Rgba16F, Rgba8, Rgba8Snorm, Rg32F, Rg16F, R32F, R16F, R11G11B10F, Rgb10A2, Rgba32UI, Rg32UI, R32UI, Rgba32I, R32I,
+}
+
+public enum ShaderTopology : uint { Triangles, Lines }
 
 public enum ShaderStatus { Ok = 0, CompileFailed = 1, OutOfMemory = 2, InvalidArgument = 3 }
 
@@ -25,23 +46,54 @@ public sealed class ShaderException(ShaderStatus status, string message) : Excep
     public ShaderStatus Status { get; } = status;
 }
 
-/// <summary>What a compile is asked for. The defaults: every target, sets 0 and 1, no names, a colour.</summary>
+/// <summary>What a compile is asked for. The defaults: the four classic targets, sets 0 to 3, no names, a colour.</summary>
 public sealed record ShaderOptions
 {
     public ShaderTargets Targets { get; init; } = ShaderTargets.All;
     public uint UniformSet { get; init; } = 0;
     public uint TextureSet { get; init; } = 1;
+    /// <summary>SPIR-V: the set of every writable buffer and image.</summary>
+    public uint StorageSet { get; init; } = 2;
+    /// <summary>SPIR-V and HLSL: table n is set or register space BindlessSet + n.</summary>
+    public uint BindlessSet { get; init; } = 3;
     public bool DebugNames { get; init; }
     public bool DepthOnly { get; init; }
+    /// <summary>Where dxcompiler.dll and dxil.dll are, for Dxil; null for beside the native library, then wherever Windows looks.</summary>
+    public string? DxcDirectory { get; init; }
 }
 
-/// <summary>One target's two stages: text for GLSL and HLSL, words for SPIR-V; neither when not written.</summary>
-public sealed record ShaderOutput(string? VertexText, string? FragmentText, uint[]? VertexWords, uint[]? FragmentWords);
+/// <summary>
+/// One target's writing of each stage the source has: text for GLSL and HLSL, words for SPIR-V, bytes for
+/// DXIL; null for a stage it did not write.
+/// </summary>
+public sealed class ShaderOutput
+{
+    private readonly object?[] stages;
+
+    internal ShaderOutput(object?[] stages) => this.stages = stages;
+
+    public string? Text(ShaderStage stage) => stages[(int)stage] as string;
+    public uint[]? Words(ShaderStage stage) => stages[(int)stage] as uint[];
+    public byte[]? Bytes(ShaderStage stage) => stages[(int)stage] as byte[];
+
+    public string? VertexText => Text(ShaderStage.Vertex);
+    public string? FragmentText => Text(ShaderStage.Fragment);
+    public uint[]? VertexWords => Words(ShaderStage.Vertex);
+    public uint[]? FragmentWords => Words(ShaderStage.Fragment);
+}
 
 public sealed record ShaderAttribute(string Name, ShaderType Type, uint Location);
 public sealed record ShaderField(string Name, ShaderType Type, uint Count, uint Offset, float[]? Defaults);
 public sealed record ShaderBlock(string Name, uint Slot, uint Size, ShaderField[] Fields);
-public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type);
+/// <summary>A texture, or a table of them when Bindless: then Slot is the table's number.</summary>
+public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type, bool Bindless = false);
+/// <summary>A storage buffer of a type's values, or of a struct's when Type is Void; Stride and offsets under std430.</summary>
+public sealed record ShaderBuffer(string Name, uint Slot, bool Writable, bool Bindless, ShaderType Type, uint Stride, string StructName, ShaderField[] Fields);
+public sealed record ShaderImage(string Name, uint Slot, ShaderType Type, ShaderImageFormat Format);
+/// <summary>How many threads a group of a compute, task or mesh stage is.</summary>
+public readonly record struct ShaderGroup(uint X, uint Y, uint Z);
+/// <summary>The most a mesh stage writes of each, and what it draws.</summary>
+public sealed record ShaderMesh(uint Vertices, uint Primitives, ShaderTopology Topology);
 /// <summary>One message: its byte offset, line and column from one, and what.</summary>
 public sealed record ShaderProblem(uint Offset, uint Line, uint Column, string Message);
 public sealed record ShaderToken(uint Kind, uint Offset, uint Length);
@@ -56,16 +108,29 @@ public sealed class CompiledShader
     public required ShaderAttribute[] Attributes { get; init; }
     public required ShaderBlock[] Blocks { get; init; }
     public required ShaderTexture[] Textures { get; init; }
+    public required ShaderBuffer[] Buffers { get; init; }
+    public required ShaderImage[] Images { get; init; }
+    public ShaderStages Stages { get; init; }
+    /// <summary>By ShaderStage number; zero for a vertex or fragment stage.</summary>
+    public required ShaderGroup[] Groups { get; init; }
+    /// <summary>Null without a mesh stage.</summary>
+    public ShaderMesh? Mesh { get; init; }
+    /// <summary>Bytes of group-shared memory, and of what a task stage hands its mesh stage.</summary>
+    public uint SharedBytes { get; init; }
+    public uint PayloadBytes { get; init; }
+    /// <summary>0x00010000, or 0x00010500 for a shader with anything newer than a vertex and a fragment stage.</summary>
+    public uint SpirvVersion { get; init; }
     /// <summary>Every message with its line and a caret under it; empty when there were none.</summary>
     public required string Log { get; init; }
     public required ShaderProblem[] Problems { get; init; }
 
     public ShaderOutput this[ShaderTarget target] => Outputs[(int)target];
+    public bool Has(ShaderStage stage) => (Stages & (ShaderStages)(1u << (int)stage)) != 0;
 }
 
 public static unsafe class ShaderCompiler
 {
-    public const uint AbiVersion = 1;
+    public const uint AbiVersion = 2;
     public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58;
 
     public static uint NativeAbiVersion => fx_shader_abi_version();
@@ -84,24 +149,46 @@ public static unsafe class ShaderCompiler
             targets = (uint)options.Targets,
             uniform_set = options.UniformSet,
             texture_set = options.TextureSet,
+            storage_set = options.StorageSet,
+            bindless_set = options.BindlessSet,
             debug_names = options.DebugNames ? 1u : 0u,
             depth_only = options.DepthOnly ? 1u : 0u,
         };
+        byte[]? dxcDirectory = options.DxcDirectory == null ? null : Encoding.UTF8.GetBytes(options.DxcDirectory + "\0");
         var heap = new fx_shader_allocator { realloc_fn = &Heap };
         fx_shader_module* m;
         int status;
-        fixed (byte* s = source) status = fx_shader_compile(s, (nuint)source.Length, &o, &heap, &m);
+        fixed (byte* s = source)
+        fixed (byte* folder = dxcDirectory)
+        {
+            o.dxc_directory = folder;
+            status = fx_shader_compile(s, (nuint)source.Length, &o, &heap, &m);
+        }
         if (m == null) throw new ShaderException((ShaderStatus)status, $"fx_shader_compile: {(ShaderStatus)status}");
         try
         {
+            var outputs = new ShaderOutput[TargetCount];
+            for (int target = 0; target < TargetCount; target++) outputs[target] = Output((&m->output0)[target]);
+            var groups = new ShaderGroup[StageCount];
+            for (int stage = 0; stage < StageCount; stage++)
+                groups[stage] = new(m->groups[stage * GroupSize], m->groups[stage * GroupSize + 1], m->groups[stage * GroupSize + 2]);
+            var stages = (ShaderStages)m->stages;
             return new CompiledShader
             {
                 Status = (ShaderStatus)m->status,
-                Outputs = [Output(m->output0), Output(m->output1), Output(m->output2), Output(m->output3)],
+                Outputs = outputs,
                 Attributes = Map(m->attributes, m->attribute_count, a => new ShaderAttribute(Str(a.name), (ShaderType)a.type, a.location)),
-                Blocks = Map(m->blocks, m->block_count, b => new ShaderBlock(Str(b.name), b.slot, b.size, Map(b.fields, b.field_count, f =>
-                    new ShaderField(Str(f.name), (ShaderType)f.type, f.count, f.offset, f.default_count == 0 ? null : new ReadOnlySpan<float>(f.defaults, (int)f.default_count).ToArray())))),
-                Textures = Map(m->textures, m->texture_count, t => new ShaderTexture(Str(t.name), t.slot, (ShaderType)t.type)),
+                Blocks = Map(m->blocks, m->block_count, b => new ShaderBlock(Str(b.name), b.slot, b.size, Fields(b.fields, b.field_count))),
+                Textures = Map(m->textures, m->texture_count, t => new ShaderTexture(Str(t.name), t.slot, (ShaderType)t.type, t.bindless != 0)),
+                Buffers = Map(m->buffers, m->buffer_count, b => new ShaderBuffer(Str(b.name), b.slot, b.writable != 0, b.bindless != 0,
+                    (ShaderType)b.type, b.stride, Str(b.struct_name), Fields(b.fields, b.field_count))),
+                Images = Map(m->images, m->image_count, i => new ShaderImage(Str(i.name), i.slot, (ShaderType)i.type, (ShaderImageFormat)i.format)),
+                Stages = stages,
+                Groups = groups,
+                Mesh = stages.HasFlag(ShaderStages.Mesh) ? new ShaderMesh(m->mesh_vertices, m->mesh_primitives, (ShaderTopology)m->mesh_topology) : null,
+                SharedBytes = m->shared_bytes,
+                PayloadBytes = m->payload_bytes,
+                SpirvVersion = m->spirv_version,
                 Log = Str(m->log),
                 Problems = Map(m->problems, m->problem_count, p => new ShaderProblem(p.offset, p.line, p.column, Str(p.message))),
             };
@@ -148,10 +235,23 @@ public static unsafe class ShaderCompiler
         return result;
     }
 
-    static ShaderOutput Output(fx_shader_output o) => o.kind switch
+    static ShaderField[] Fields(fx_shader_field* fields, nuint count) => Map(fields, count, f => new ShaderField(Str(f.name), (ShaderType)f.type, f.count, f.offset,
+        f.default_count == 0 ? null : new ReadOnlySpan<float>(f.defaults, (int)f.default_count).ToArray()));
+
+    static ShaderOutput Output(in fx_shader_output output)
     {
-        1 => new(Encoding.UTF8.GetString((byte*)o.vertex, (int)o.vertex_length), Encoding.UTF8.GetString((byte*)o.fragment, (int)o.fragment_length), null, null),
-        2 => new(null, null, new ReadOnlySpan<uint>(o.vertex, (int)o.vertex_length).ToArray(), new ReadOnlySpan<uint>(o.fragment, (int)o.fragment_length).ToArray()),
-        _ => new(null, null, null, null),
-    };
+        var stages = new object?[StageCount];
+        for (int stage = 0; stage < StageCount; stage++)
+        {
+            var (data, length) = output.Stage(stage);
+            if (data == 0) continue;
+            stages[stage] = output.kind switch
+            {
+                TextOutput => Encoding.UTF8.GetString((byte*)data, (int)length),
+                WordsOutput => new ReadOnlySpan<uint>((void*)data, (int)length).ToArray(),
+                _ => new ReadOnlySpan<byte>((void*)data, (int)length).ToArray(),
+            };
+        }
+        return new ShaderOutput(stages);
+    }
 }

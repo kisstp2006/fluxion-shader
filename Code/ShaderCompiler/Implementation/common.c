@@ -78,21 +78,55 @@ void put_u(Buf *b, uint64_t v) {
 
 /* ------------------------------------------------------------------- types */
 
-const char *const type_name[T_COUNT] = {
+const char *const type_name[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "texture2d", "texture2d_shadow", "texture3d", "texture2d_array", "texture_cube",
+    "image2d", "image3d", "image2d_array", "a struct", "a buffer",
 };
-const char *const type_glsl[T_COUNT] = {
+const char *const type_glsl[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "sampler2D", "sampler2DShadow", "sampler3D", "sampler2DArray", "samplerCube",
+    "image2D", "image3D", "image2DArray", "a struct", "a buffer",
 };
-const char *const type_hlsl[T_COUNT] = {
+const char *const type_hlsl[T_ALL] = {
     "void", "bool", "int", "float", "float2", "float3", "float4", "float2x2", "float3x3", "float4x4", "uint",
     "int2", "int3", "int4", "uint2", "uint3", "uint4",
     "Texture2D", "Texture2D", "Texture3D", "Texture2DArray", "TextureCube",
+    "RWTexture2D", "RWTexture3D", "RWTexture2DArray", "a struct", "a buffer",
 };
+
+const char *const stage_name[STAGE_COUNT] = { "vertex", "fragment", "compute", "task", "mesh" };
+
+const char *const uses_name[USES_COUNT] = {
+    "a compute stage", "a task stage", "a mesh stage", "a storage buffer", "a writable image", "group-shared memory",
+    "an atomic", "a barrier", "a wave operation", "a bindless table",
+};
+
+const Format formats[F_COUNT] = {
+    { "rgba32f", "float4", T_VEC4, 1, false },
+    { "rgba16f", "float4", T_VEC4, 2, false },
+    { "rgba8", "unorm float4", T_VEC4, 4, false },
+    { "rgba8_snorm", "snorm float4", T_VEC4, 5, false },
+    { "rg32f", "float2", T_VEC2, 6, true },
+    { "rg16f", "float2", T_VEC2, 7, true },
+    { "r32f", "float", T_FLOAT, 3, false },
+    { "r16f", "float", T_FLOAT, 9, true },
+    { "r11g11b10f", "float3", T_VEC3, 8, true },
+    { "rgb10a2", "unorm float4", T_VEC4, 11, true },
+    { "rgba32ui", "uint4", T_UVEC4, 30, false },
+    { "rg32ui", "uint2", T_UVEC2, 35, true },
+    { "r32ui", "uint", T_UINT, 33, false },
+    { "rgba32i", "int4", T_IVEC4, 21, false },
+    { "r32i", "int", T_INT, 24, false },
+};
+
+int format_find(Str name) {
+    for (int f = 0; f < F_COUNT; f++)
+        if (str_is(name, formats[f].name)) return f;
+    return -1;
+}
 
 int type_from_name(Str s) {
     if (s.n < 3 || s.n > 16) return -1;
@@ -107,7 +141,8 @@ bool ty_ivector(int t) { return t >= T_IVEC2 && t <= T_UVEC4; }
 bool ty_integer(int t) { return t == T_INT || t == T_UINT || ty_ivector(t); }
 bool ty_any_vector(int t) { return ty_vector(t) || ty_ivector(t); }
 bool ty_matrix(int t) { return t >= T_MAT2 && t <= T_MAT4; }
-bool ty_texture(int t) { return t >= T_TEXTURE2D; }
+bool ty_texture(int t) { return t >= T_TEXTURE2D && t <= T_TEXTURE_CUBE; }
+bool ty_image(int t) { return t >= T_IMAGE2D && t <= T_IMAGE2D_ARRAY; }
 bool ty_numeric(int t) { return (t >= T_INT && t <= T_MAT4) || ty_integer(t); }
 
 int ty_base(int t) {
@@ -147,6 +182,12 @@ uint32_t ty_align_in_block(int t) {
     return c == 2 ? 8 : c == 1 ? 4 : 1;
 }
 
+/* std430 aligns a value as std140 does; only arrays and structs differ, and
+   a buffer's struct holds neither. */
+uint32_t ty_align_in_buffer(int t) { return ty_align_in_block(t); }
+
+int ty_image_place(int t) { return t == T_IMAGE2D ? T_IVEC2 : T_IVEC3; }
+
 /* ------------------------------------------------------------------ tokens */
 
 const char *const token_describe[K_EOF + 1] = {
@@ -161,9 +202,10 @@ const char *const token_describe[K_EOF + 1] = {
 
 /* --------------------------------------------------------------- builtins */
 
-#define ROW(n, lo, hi, ty, g, h, h2, l, w, s, s2) { n, lo, hi, ty, g, h, h2, l, w, 0, s, s2 }
+#define ROW(n, lo, hi, ty, g, h, h2, l, w, s, s2) { n, sizeof(n) - 1, lo, hi, ty, g, h, h2, l, w, 0, s, s2 }
 #define EXT(n, lo, hi, ty, s) ROW(n, lo, hi, ty, 0, 0, 0, L_EXT, 0, s, 0)
 #define WIDE(n, lo, hi, ty, s) ROW(n, lo, hi, ty, 0, 0, 0, L_EXT, 1, s, 0)
+#define NEW(n, lo, hi, ty, h) ROW(n, lo, hi, ty, 0, h, 0, L_RECIPE, 0, 0, 0)
 const Builtin builtins[B_COUNT] = {
     ROW("sample", 2, 2, TY_SAMPLE, "texture", "{0}.Sample({0}_sampler, {1})", 0, L_RECIPE, 0, B_SAMPLE, 0),
     ROW("sample_level", 3, 3, TY_SAMPLE_LEVEL, "textureLod", "{0}.SampleLevel({0}_sampler, {1}, {2})", 0, L_RECIPE, 0, B_SAMPLE_LEVEL, 0),
@@ -189,7 +231,7 @@ const Builtin builtins[B_COUNT] = {
     EXT("log2", 1, 1, TY_COMPONENTWISE, 30),
     EXT("sign", 1, 1, TY_COMPONENTWISE, 6),
     EXT("normalize", 1, 1, TY_UNIFORM_WIDTH, 69),
-    { "saturate", 1, 1, TY_COMPONENTWISE, "clamp({0}, 0.0, 1.0)", 0, 0, L_EXT, 0, 1, 43, 0 },
+    { "saturate", sizeof("saturate") - 1, 1, 1, TY_COMPONENTWISE, "clamp({0}, 0.0, 1.0)", 0, 0, L_EXT, 0, 1, 43, 0 },
     ROW("ddx", 1, 1, TY_COMPONENTWISE, "dFdx", 0, 0, L_CORE, 0, 207, 0),
     ROW("ddy", 1, 1, TY_COMPONENTWISE, "dFdy", 0, 0, L_CORE, 0, 208, 0),
     WIDE("min", 2, 2, TY_COMPONENTWISE, 37),
@@ -207,12 +249,46 @@ const Builtin builtins[B_COUNT] = {
     ROW("dot", 2, 2, TY_REDUCE, 0, 0, 0, L_RECIPE, 0, B_DOT, 0),
     EXT("cross", 2, 2, TY_CROSS, 68),
     ROW("transpose", 1, 1, TY_MATRIX, 0, 0, 0, L_CORE, 0, 84, 0),
+    /* GLSL has none of what follows: its column is never read. */
+    NEW("buffer_length", 1, 1, TY_BUFFER_LENGTH, 0),
+    NEW("image_size", 1, 1, TY_IMAGE_SIZE, 0),
+    NEW("atomic_add", 2, 2, TY_ATOMIC, "InterlockedAdd"),
+    NEW("atomic_min", 2, 2, TY_ATOMIC, "InterlockedMin"),
+    NEW("atomic_max", 2, 2, TY_ATOMIC, "InterlockedMax"),
+    NEW("atomic_and", 2, 2, TY_ATOMIC, "InterlockedAnd"),
+    NEW("atomic_or", 2, 2, TY_ATOMIC, "InterlockedOr"),
+    NEW("atomic_xor", 2, 2, TY_ATOMIC, "InterlockedXor"),
+    NEW("atomic_exchange", 2, 2, TY_ATOMIC, "InterlockedExchange"),
+    NEW("atomic_compare_exchange", 3, 3, TY_ATOMIC, "InterlockedCompareExchange"),
+    NEW("group_barrier", 0, 0, TY_NOTHING, "GroupMemoryBarrierWithGroupSync"),
+    NEW("device_barrier", 0, 0, TY_NOTHING, "DeviceMemoryBarrierWithGroupSync"),
+    NEW("all_barrier", 0, 0, TY_NOTHING, "AllMemoryBarrierWithGroupSync"),
+    NEW("set_mesh_outputs", 2, 2, TY_COUNTS, "SetMeshOutputCounts"),
+    NEW("dispatch_mesh", 3, 3, TY_COUNTS, "DispatchMesh({0}, {1}, {2}, fluxion_payload)"),
+    NEW("wave_lane_count", 0, 0, TY_WAVE_QUERY, "WaveGetLaneCount"),
+    NEW("wave_lane_index", 0, 0, TY_WAVE_QUERY, "WaveGetLaneIndex"),
+    NEW("wave_is_first_lane", 0, 0, TY_WAVE_QUERY, "WaveIsFirstLane"),
+    NEW("wave_any", 1, 1, TY_WAVE_VOTE, "WaveActiveAnyTrue"),
+    NEW("wave_all", 1, 1, TY_WAVE_VOTE, "WaveActiveAllTrue"),
+    NEW("wave_ballot", 1, 1, TY_WAVE_VOTE, "WaveActiveBallot"),
+    NEW("wave_count_bits", 1, 1, TY_WAVE_VOTE, "WaveActiveCountBits"),
+    NEW("wave_prefix_count_bits", 1, 1, TY_WAVE_VOTE, "WavePrefixCountBits"),
+    NEW("wave_read_first", 1, 1, TY_WAVE_VALUE, "WaveReadLaneFirst"),
+    NEW("wave_read_lane", 2, 2, TY_WAVE_VALUE, "WaveReadLaneAt"),
+    NEW("wave_sum", 1, 1, TY_WAVE_VALUE, "WaveActiveSum"),
+    NEW("wave_product", 1, 1, TY_WAVE_VALUE, "WaveActiveProduct"),
+    NEW("wave_min", 1, 1, TY_WAVE_VALUE, "WaveActiveMin"),
+    NEW("wave_max", 1, 1, TY_WAVE_VALUE, "WaveActiveMax"),
+    NEW("wave_and", 1, 1, TY_WAVE_BITS, "WaveActiveBitAnd"),
+    NEW("wave_or", 1, 1, TY_WAVE_BITS, "WaveActiveBitOr"),
+    NEW("wave_xor", 1, 1, TY_WAVE_BITS, "WaveActiveBitXor"),
+    NEW("wave_prefix_sum", 1, 1, TY_WAVE_VALUE, "WavePrefixSum"),
+    NEW("wave_prefix_product", 1, 1, TY_WAVE_VALUE, "WavePrefixProduct"),
 };
 
 int builtin_find(Str name) {
-    if (name.n < 3 || name.n > 14) return -1;
     for (int b = 0; b < B_COUNT; b++)
-        if (str_is(name, builtins[b].name)) return b;
+        if (builtins[b].length == name.n && str_is(name, builtins[b].name)) return b;
     return -1;
 }
 

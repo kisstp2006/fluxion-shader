@@ -6,14 +6,20 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PackageId>Fluxion.ShaderCompiler</PackageId>
-    <Version>0.2.1</Version>
-    <Description>C# API for the Fluxion Shader C core: one shader source to GLSL, GLSL ES, HLSL and SPIR-V.</Description>
+    <Version>0.3.0</Version>
+    <Description>C# API for the Fluxion Shader C core: one shader source to GLSL, GLSL ES, HLSL, SPIR-V and DXIL.</Description>
     <!-- Where the shared library is: `zig build native` puts it in zig-out/bin (Windows) or zig-out/lib. -->
     <FluxionShaderNativeDir Condition="'$(FluxionShaderNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../zig-out/bin</FluxionShaderNativeDir>
     <FluxionShaderNativeDir Condition="'$(FluxionShaderNativeDir)' == ''">$(MSBuildThisFileDirectory)../../../zig-out/lib</FluxionShaderNativeDir>
+    <!-- Where DXC's dxcompiler.dll and dxil.dll are, for the DXIL target on Windows: `zig build native` puts them beside the library. -->
+    <FluxionDxcDir Condition="'$(FluxionDxcDir)' == ''">$(FluxionShaderNativeDir)</FluxionDxcDir>
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(FluxionShaderNativeDir)/*fluxion_shader.so;$(FluxionShaderNativeDir)/*fluxion_shader.dylib;$(FluxionShaderNativeDir)/*fluxion_shader.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('$(FluxionDxcDir)/dxcompiler.dll')">
+    <None Include="$(FluxionDxcDir)/dxcompiler.dll;$(FluxionDxcDir)/dxil.dll"
           Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

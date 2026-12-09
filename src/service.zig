@@ -28,11 +28,11 @@ pub const Problem = struct {
 // ---------------------------------------------------------------------------
 // The words
 
-pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", "private", "vertex", "fragment" };
+pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", "private", "vertex", "fragment", "compute", "task", "mesh", "struct", "buffer", "readonly", "shared", "payload" };
 pub const control = [_][]const u8{ "if", "else", "for", "while", "return", "discard" };
 pub const constants = [_][]const u8{ "true", "false" };
 
-/// Every type's name, `void` to `texture2d_array`.
+/// Every type's name, `void` to `image2d_array`.
 pub const types = blk: {
     const fields = fx_meta.enumFields(@typeInfo(ast.Type).@"enum");
     var names: [fields.len][]const u8 = undefined;
@@ -40,14 +40,21 @@ pub const types = blk: {
     break :blk names;
 };
 
-/// What each stage writes: `position` from the vertex stage and `target`
-/// from the fragment stage.
+/// What each stage writes and reads of its own: `position` from the vertex
+/// stage, `target` from the fragment stage, where a group's thread is, and a
+/// mesh stage's primitives.
 pub const outputs = [_]Word{
     .{ .name = "position", .detail = "vec4 position", .doc = "What the vertex stage writes: where the vertex is, in clip space." },
     .{ .name = "target", .detail = "vec4 target", .doc = "What the fragment stage writes: the pixel's colour." },
     .{ .name = "frag_depth", .detail = "float frag_depth", .doc = "What the fragment stage may write: its depth, instead of the one it was drawn at, which it holds until then." },
     .{ .name = "frag_coord", .detail = "vec2 frag_coord", .doc = "What the fragment stage reads: where it is on what is drawn into, in pixels, its centre on a half." },
     .{ .name = "front_facing", .detail = "bool front_facing", .doc = "What the fragment stage reads: whether its triangle shows its front." },
+    .{ .name = "global_id", .detail = "uvec3 global_id", .doc = "What a compute, task or mesh stage reads: which thread this is of the whole dispatch, `group_id * size + local_id`." },
+    .{ .name = "group_id", .detail = "uvec3 group_id", .doc = "What a compute, task or mesh stage reads: which group this thread is in." },
+    .{ .name = "local_id", .detail = "uvec3 local_id", .doc = "What a compute, task or mesh stage reads: which thread this is in its group." },
+    .{ .name = "local_index", .detail = "uint local_index", .doc = "What a compute, task or mesh stage reads: `local_id` as one number, x first." },
+    .{ .name = "indices", .detail = "uvec3 indices[]", .doc = "What a mesh stage writes: each primitive's vertices, a uvec3 for a triangle and a uvec2 for a line." },
+    .{ .name = "cull_primitive", .detail = "bool cull_primitive[]", .doc = "What a mesh stage may write: whether a primitive is left out." },
 };
 
 /// A word the language has, with what it is and what it does.
@@ -102,6 +109,40 @@ pub const builtin_docs = [_]struct { name: []const u8, params: []const u8, doc: 
     .{ .name = "dot", .params = "a, b", .doc = "The dot product of `a` and `b`: a float." },
     .{ .name = "cross", .params = "a, b", .doc = "The cross product of two vec3s: a vec3." },
     .{ .name = "transpose", .params = "m", .doc = "The matrix `m` with its rows and columns swapped." },
+    .{ .name = "buffer_length", .params = "buffer", .doc = "How many elements a buffer holds, as long as what is bound there: a uint." },
+    .{ .name = "image_size", .params = "image", .doc = "How many texels across an image is: an ivec2, or an ivec3 for a volume or layers." },
+    .{ .name = "atomic_add", .params = "place, value", .doc = "Adds `value` to an int or uint of a buffer, of shared memory or of an `r32ui` or `r32i` image, one thread at a time: what was there before." },
+    .{ .name = "atomic_min", .params = "place, value", .doc = "The smaller of what is at `place` and `value`, kept there, one thread at a time: what was there before." },
+    .{ .name = "atomic_max", .params = "place, value", .doc = "The larger of what is at `place` and `value`, kept there, one thread at a time: what was there before." },
+    .{ .name = "atomic_and", .params = "place, value", .doc = "The bits of `place` and `value` both have, kept there, one thread at a time: what was there before." },
+    .{ .name = "atomic_or", .params = "place, value", .doc = "The bits of `place` or `value`, kept there, one thread at a time: what was there before." },
+    .{ .name = "atomic_xor", .params = "place, value", .doc = "The bits of `place` or `value` but not both, kept there, one thread at a time: what was there before." },
+    .{ .name = "atomic_exchange", .params = "place, value", .doc = "`value` put at `place`, one thread at a time: what was there before." },
+    .{ .name = "atomic_compare_exchange", .params = "place, compare, value", .doc = "`value` put at `place` if what is there is `compare`, one thread at a time: what was there before." },
+    .{ .name = "group_barrier", .params = "", .doc = "Every thread of the group waits here, and sees what the others wrote to shared memory." },
+    .{ .name = "device_barrier", .params = "", .doc = "Every thread of the group waits here, and sees what the others wrote to buffers and images." },
+    .{ .name = "all_barrier", .params = "", .doc = "Every thread of the group waits here, and sees all the others wrote." },
+    .{ .name = "set_mesh_outputs", .params = "vertices, primitives", .doc = "How many vertices and primitives a mesh stage's group writes, before it writes one. Once." },
+    .{ .name = "dispatch_mesh", .params = "x, y, z", .doc = "How many groups of the mesh stage a task stage's group starts, handing each the payload. Last, and once." },
+    .{ .name = "wave_lane_count", .params = "", .doc = "How many threads a wave is: a uint." },
+    .{ .name = "wave_lane_index", .params = "", .doc = "Which thread of its wave this is: a uint." },
+    .{ .name = "wave_is_first_lane", .params = "", .doc = "Whether this is the first thread of its wave still running." },
+    .{ .name = "wave_any", .params = "condition", .doc = "Whether the condition holds for any thread of the wave." },
+    .{ .name = "wave_all", .params = "condition", .doc = "Whether the condition holds for every thread of the wave." },
+    .{ .name = "wave_ballot", .params = "condition", .doc = "A bit per thread of the wave, set where the condition holds: a uvec4." },
+    .{ .name = "wave_count_bits", .params = "condition", .doc = "How many threads of the wave the condition holds for: a uint." },
+    .{ .name = "wave_prefix_count_bits", .params = "condition", .doc = "How many threads of the wave before this one the condition holds for: a uint." },
+    .{ .name = "wave_read_first", .params = "value", .doc = "`value` as the first thread of the wave has it." },
+    .{ .name = "wave_read_lane", .params = "value, lane", .doc = "`value` as thread `lane` of the wave has it." },
+    .{ .name = "wave_sum", .params = "value", .doc = "`value` added up over the wave." },
+    .{ .name = "wave_product", .params = "value", .doc = "`value` multiplied over the wave." },
+    .{ .name = "wave_min", .params = "value", .doc = "The smallest `value` of the wave." },
+    .{ .name = "wave_max", .params = "value", .doc = "The largest `value` of the wave." },
+    .{ .name = "wave_and", .params = "value", .doc = "The bits every thread of the wave has in `value`." },
+    .{ .name = "wave_or", .params = "value", .doc = "The bits any thread of the wave has in `value`." },
+    .{ .name = "wave_xor", .params = "value", .doc = "The bits an odd number of the wave's threads have in `value`." },
+    .{ .name = "wave_prefix_sum", .params = "value", .doc = "`value` added up over the threads of the wave before this one." },
+    .{ .name = "wave_prefix_product", .params = "value", .doc = "`value` multiplied over the threads of the wave before this one." },
 };
 
 pub const type_docs = [_]Word{
@@ -127,6 +168,9 @@ pub const type_docs = [_]Word{
     .{ .name = "texture2d_shadow", .detail = "texture2d_shadow", .doc = "A depth picture, read by comparing with it: `sample_compare`. A shadow map." },
     .{ .name = "texture3d", .detail = "texture3d", .doc = "A volume - slices of a picture - read at a place inside it, from nought to one each way, with `sample` or `sample_level`." },
     .{ .name = "texture2d_array", .detail = "texture2d_array", .doc = "Layers of a picture, all of one size, read at a place on a picture and which layer, a `vec3`, with `sample`, `sample_level` or `sample_bias`." },
+    .{ .name = "image2d", .detail = "image2d FORMAT NAME : SLOT;", .doc = "A picture written and read texel by texel, at an ivec2: `image2d rgba16f output : 0;`." },
+    .{ .name = "image3d", .detail = "image3d FORMAT NAME : SLOT;", .doc = "A volume written and read texel by texel, at an ivec3." },
+    .{ .name = "image2d_array", .detail = "image2d_array FORMAT NAME : SLOT;", .doc = "Layers of a picture written and read texel by texel, at an ivec3 whose z is the layer." },
 };
 
 pub const keyword_docs = [_]Word{
@@ -137,6 +181,14 @@ pub const keyword_docs = [_]Word{
     .{ .name = "const", .detail = "const TYPE NAME = VALUE;", .doc = "A value that never changes." },
     .{ .name = "vertex", .detail = "vertex { ... }", .doc = "The vertex stage: once for every vertex, writing `position`." },
     .{ .name = "fragment", .detail = "fragment { ... }", .doc = "The fragment stage: once for every pixel, writing `target`." },
+    .{ .name = "compute", .detail = "compute(x, y, z) { ... }", .doc = "The compute stage: once for every thread of every group dispatched, groups of x by y by z threads. A shader of its own." },
+    .{ .name = "task", .detail = "task(x, y, z) { ... }", .doc = "The task stage: groups of threads that decide how many groups of the mesh stage to start, with `dispatch_mesh`, and hand them the payload." },
+    .{ .name = "mesh", .detail = "mesh(x, y, z) triangles(vertices, primitives) { ... }", .doc = "The mesh stage: groups of threads that write vertices and primitives - `triangles` or `lines` - for the fragment stage, instead of a vertex stage." },
+    .{ .name = "struct", .detail = "struct NAME { TYPE NAME; ... }", .doc = "The element of a buffer, laid out under std430." },
+    .{ .name = "buffer", .detail = "buffer TYPE NAME : SLOT;", .doc = "An array of values or structs, as long as what is bound there, that the shader reads and writes. `NAME[]` is a table of them." },
+    .{ .name = "readonly", .detail = "readonly buffer TYPE NAME : SLOT;", .doc = "A buffer the shader only reads, bound beside the textures." },
+    .{ .name = "shared", .detail = "shared TYPE NAME[N];", .doc = "Memory every thread of a group reads and writes: `group_barrier` between." },
+    .{ .name = "payload", .detail = "payload TYPE NAME;", .doc = "What a task stage writes and hands every group of the mesh stage it starts." },
     .{ .name = "if", .detail = "if (condition) { ... } else { ... }", .doc = "One way or the other." },
     .{ .name = "else", .detail = "else { ... }", .doc = "The other way." },
     .{ .name = "for", .detail = "for (int i = 0; i < n; i = i + 1) { ... }", .doc = "A loop with a counter." },
@@ -147,8 +199,36 @@ pub const keyword_docs = [_]Word{
     .{ .name = "false", .detail = "bool", .doc = "No." },
 };
 
-fn isIn(words: []const []const u8, word: []const u8) bool {
-    for (words) |w| if (std.mem.eql(u8, w, word)) return true;
+/// Every word of the language's and how it is shown, so that a word is one
+/// lookup rather than one a table; where two tables have a word, the first
+/// of control, keywords, constants, types, builtins and outputs decides.
+const language_words: std.StaticStringMap(TokenKind) = .initComptime(languageWords());
+
+fn languageWords() []const struct { []const u8, TokenKind } {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        const Pair = struct { []const u8, TokenKind };
+        var pairs: []const Pair = &.{};
+        const tables = .{
+            .{ control, TokenKind.control },
+            .{ keywords, TokenKind.keyword },
+            .{ constants, TokenKind.constant },
+            .{ @typeInfo(ast.Type).@"enum".field_names, TokenKind.type },
+            .{ @typeInfo(ast.Builtin).@"enum".field_names, TokenKind.builtin },
+        };
+        for (tables) |table| for (table[0]) |word| {
+            if (!has(pairs, word)) pairs = pairs ++ .{Pair{ word, table[1] }};
+        };
+        for (outputs) |output| if (!has(pairs, output.name)) {
+            pairs = pairs ++ .{Pair{ output.name, .output }};
+        };
+        const result = pairs[0..pairs.len].*;
+        return &result;
+    }
+}
+
+fn has(pairs: []const struct { []const u8, TokenKind }, word: []const u8) bool {
+    for (pairs) |pair| if (std.mem.eql(u8, pair[0], word)) return true;
     return false;
 }
 
@@ -372,7 +452,10 @@ fn typeAt(source: []const u8, lexemes: []const Lexeme, at: usize) ?void {
 fn nameAt(source: []const u8, lexemes: []const Lexeme, at: usize) ?struct { text: []const u8, offset: u32, index: usize } {
     if (at >= lexemes.len or lexemes[at].kind != .word) return null;
     const word = lexemes[at].text(source);
-    if (isType(word) or isIn(&keywords, word) or isIn(&control, word) or isIn(&constants, word)) return null;
+    if (language_words.get(word)) |kind| switch (kind) {
+        .type, .keyword, .control, .constant => return null,
+        else => {},
+    };
     return .{ .text = word, .offset = lexemes[at].start, .index = at };
 }
 
@@ -484,12 +567,7 @@ fn tokensOf(arena: Allocator, source: []const u8, lexemes: []const Lexeme, decls
 
 fn kindOfWord(source: []const u8, l: Lexeme, decls: []const Declaration) ?TokenKind {
     const word = l.text(source);
-    if (isIn(&control, word)) return .control;
-    if (isIn(&keywords, word)) return .keyword;
-    if (isIn(&constants, word)) return .constant;
-    if (isType(word)) return .type;
-    if (ast.Builtin.fromName(word) != null) return .builtin;
-    if (docOf(&outputs, word) != null) return .output;
+    if (language_words.get(word)) |kind| return kind;
     const d = declarationOf(decls, word, l.start) orelse return null;
     return switch (d.kind) {
         .attribute => .attribute,

@@ -1,0 +1,19 @@
+// Vertices read from a buffer by their index instead of from attributes,
+// and a wave operation in the fragment stage.
+readonly buffer vec4 places : 0;
+
+uniform Frame : 0 {
+    mat4 view_projection;
+}
+
+varying vec4 colour;
+
+vertex {
+    vec4 place = places[uint(vertex_index)];
+    colour = vec4(place.w, 0.5, 0.25, 1.0);
+    position = view_projection * vec4(place.xyz, 1.0);
+}
+
+fragment {
+    target = colour * float(wave_count_bits(colour.r > 0.5));
+}

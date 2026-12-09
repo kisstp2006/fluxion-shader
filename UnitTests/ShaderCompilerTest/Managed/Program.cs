@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 // The C# binding: the sprite shader to every target and to one, a mistake,
-// and the tokens. Run with `zig build test-managed`.
+// the tokens, and a compute shader of the corpus to the targets that say it,
+// DXIL too when DXC is beside the library. Run with `zig build test-managed`.
 using System.Text;
 using Fluxion.ShaderCompiler;
 
@@ -61,6 +62,8 @@ static class Program
         Check(wrong.Problems is [{ Line: 2, Column: 21 }, ..] && wrong.Problems[0].Message.Contains("nothing"), "a mistake is a problem");
         Check(wrong.Outputs.All(o => o.VertexText == null && o.VertexWords == null), "a mistake writes nothing");
 
+        Compute();
+
         var tokens = ShaderCompiler.Tokenize(Encoding.UTF8.GetBytes("float x = 1.5;"));
         Check(tokens.Length == 6 && tokens[1] == new ShaderToken(ShaderCompiler.TokenIdentifier, 6, 1) && tokens[5].Kind == ShaderCompiler.TokenEof, "tokens");
         Check(ShaderCompiler.DescribeToken(ShaderCompiler.TokenIdentifier) == "a name", "token described");
@@ -77,5 +80,25 @@ static class Program
 
         Console.WriteLine($"fluxion-shader C# tests passed ({checks} checks)");
         return 0;
+    }
+
+    static void Compute()
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("particles.fxs")!;
+        string particles = new StreamReader(stream).ReadToEnd();
+        bool dxc = File.Exists(Path.Combine(AppContext.BaseDirectory, "dxcompiler.dll"));
+        var targets = ShaderTargets.Modern | ShaderTargets.Hlsl50 | (dxc ? ShaderTargets.Dxil : ShaderTargets.None);
+        var compute = ShaderCompiler.Compile(particles, new ShaderOptions { Targets = targets });
+        Check(compute.Ok && compute.Stages == ShaderStages.Compute && compute.Has(ShaderStage.Compute), "a compute shader compiles");
+        Check(compute.Groups[(int)ShaderStage.Compute] == new ShaderGroup(64, 1, 1) && compute.Mesh == null, "its group");
+        Check(compute.SpirvVersion == 0x00010500u && compute[ShaderTarget.SpirvVulkan].Words(ShaderStage.Compute)![1] == 0x00010500u, "spir-v 1.5");
+        Check(compute[ShaderTarget.SpirvVulkan].VertexWords == null, "no vertex stage");
+        Check(compute[ShaderTarget.Hlsl66].Text(ShaderStage.Compute)!.Contains("[numthreads(64, 1, 1)]"), "hlsl 6.6 group");
+        Check(compute.Buffers is [{ Name: "particles", Writable: true, Type: ShaderType.Void, StructName: "Particle", Stride: 48 }, { Name: "forces", Writable: false, Type: ShaderType.Vec4, Stride: 16 }], "buffers");
+        Check(compute.Buffers[0].Fields is [_, { Offset: 16 }, { Offset: 32 }, { Name: "seed", Type: ShaderType.Uint, Offset: 36 }], "struct fields");
+        if (dxc) Check(compute[ShaderTarget.Dxil].Bytes(ShaderStage.Compute) is [(byte)'D', (byte)'X', (byte)'B', (byte)'C', ..], "dxil container");
+
+        var glsl = ShaderCompiler.Compile(particles);
+        Check(glsl.Status == ShaderStatus.CompileFailed && glsl.Log.Contains("the glsl_330 target cannot say a compute stage"), "glsl refuses it");
     }
 }

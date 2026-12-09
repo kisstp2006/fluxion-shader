@@ -407,21 +407,163 @@ static bool block(P *p, Body *out) {
 
 /* `attribute vec2 corner : 0;`, `varying vec2 uv;`, `private vec4 coat;`,
    `texture2d atlas : 0;`: a keyword or a texture type, a type unless it was
-   one, a name, and a slot for the first and the last. */
+   one, a name, and a slot for the first and the last. An image says what it
+   holds after its type, `image2d rgba16f lit : 0;`, and a texture may be a
+   table, `texture2d materials[] : 0;`. */
 static bool global(P *p, Global *g, int texture_type, bool slot) {
     const Token *keyword = advance(p);
+    memset(g, 0, sizeof *g);
     g->offset = keyword->offset;
     if (texture_type >= 0) g->ty = (uint8_t)texture_type;
     else TRY(type_name_(p, &g->ty));
+    if (ty_image(g->ty)) {
+        const Token *format = expect(p, K_IDENTIFIER);
+        TRY(format);
+        int f = format_find(text_of(p, format));
+        if (f < 0) return FAIL(format->offset, "an image says what it holds, as `rgba16f`, `rgba8`, `r32f` or `r32ui`, and `%S` is not one of them", text_of(p, format)), false;
+        g->format = (uint8_t)f;
+    }
     const Token *name = expect(p, K_IDENTIFIER);
     TRY(name);
     g->name = text_of(p, name);
-    g->slot = 0;
+    if (ty_texture(g->ty) && eat(p, K_L_BRACKET)) {
+        TRY(expect(p, K_R_BRACKET));
+        g->bindless = true;
+    }
     if (slot) {
         TRY(expect(p, K_COLON));
         TRY(slot_number(p, &g->slot));
     }
     return expect(p, K_SEMICOLON) != 0;
+}
+
+/* A count the source writes in whole numbers: a group's threads, an array's
+   elements. */
+static bool count_number(P *p, uint32_t *out, const char *what) {
+    const Token *t = expect(p, K_NUMBER);
+    TRY(t);
+    Str s = text_of(p, t);
+    if (is_float_literal(s)) return FAIL(t->offset, "%s is a whole number, not `%S`", what, s), false;
+    if (!parse_u32(s, 10, out)) return FAIL(t->offset, "`%S` is too many for %s", s, what), false;
+    if (*out == 0) return FAIL(t->offset, "%s is one or more", what), false;
+    return true;
+}
+
+/* `[16]` after a shared or payload value's name: how many elements. */
+static bool array_count(P *p, uint32_t *count) {
+    if (!eat(p, K_L_BRACKET)) return true;
+    TRY(count_number(p, count, "how many elements an array has"));
+    return expect(p, K_R_BRACKET) != 0;
+}
+
+static int struct_named(const Vec *structs, Str name) {
+    for (uint32_t i = 0; i < structs->n; i++)
+        if (str_eq(((const Struct *)structs->items)[i].name, name)) return (int)i;
+    return -1;
+}
+
+/* `struct Particle { vec3 position; float life; }`: what a buffer holds. */
+static bool structure(P *p, Struct *out) {
+    const Token *keyword = advance(p);
+    memset(out, 0, sizeof *out);
+    out->offset = keyword->offset;
+    const Token *name = expect(p, K_IDENTIFIER);
+    TRY(name);
+    out->name = text_of(p, name);
+    TRY(expect(p, K_L_BRACE));
+    Vec fields = { 0 };
+    while (!is(p, K_R_BRACE)) {
+        if (is(p, K_EOF)) return FAIL(keyword->offset, "this struct was never closed"), false;
+        Field *f = VEC_PUSH(p->c->scratch, &fields, Field);
+        TRY(f);
+        memset(f, 0, sizeof *f);
+        f->offset = peek(p)->offset;
+        TRY(type_name_(p, &f->ty));
+        const Token *fname = expect(p, K_IDENTIFIER);
+        TRY(fname);
+        f->name = text_of(p, fname);
+        if (is(p, K_L_BRACKET)) return FAIL(peek(p)->offset, "a struct's field is one value: HLSL and SPIR-V lay an array in a struct out differently"), false;
+        TRY(expect(p, K_SEMICOLON));
+    }
+    advance(p);
+    eat(p, K_SEMICOLON);
+    out->fields = fields.items;
+    out->nfields = fields.n;
+    return true;
+}
+
+/* `buffer Particle particles : 0;`, `readonly buffer uint indices : 1;`,
+   `readonly buffer Mesh meshes[] : 0;`: what it holds - a type, or a struct
+   declared above - a name, maybe a table, and a slot. */
+static bool buffer(P *p, Global *g, const Vec *structs) {
+    const Token *first = advance(p);
+    memset(g, 0, sizeof *g);
+    g->offset = first->offset;
+    g->writable = !str_is(text_of(p, first), "readonly");
+    if (!g->writable) {
+        const Token *word = expect(p, K_IDENTIFIER);
+        TRY(word);
+        if (!str_is(text_of(p, word), "buffer")) return FAIL(word->offset, "`readonly` is said of a buffer: `readonly buffer TYPE NAME : SLOT;`"), false;
+    }
+    const Token *what = expect(p, K_IDENTIFIER);
+    TRY(what);
+    int ty = type_from_name(text_of(p, what));
+    if (ty >= 0) g->ty = (uint8_t)ty;
+    else {
+        int at = struct_named(structs, text_of(p, what));
+        if (at < 0) return FAIL(what->offset, "a buffer holds a type or a struct declared above it, and `%S` is neither", text_of(p, what)), false;
+        g->ty = T_STRUCT;
+        g->structure = (uint32_t)at;
+    }
+    const Token *name = expect(p, K_IDENTIFIER);
+    TRY(name);
+    g->name = text_of(p, name);
+    if (eat(p, K_L_BRACKET)) {
+        TRY(expect(p, K_R_BRACKET));
+        g->bindless = true;
+    }
+    TRY(expect(p, K_COLON));
+    TRY(slot_number(p, &g->slot));
+    return expect(p, K_SEMICOLON) != 0;
+}
+
+/* `shared uint counts[64];`, `payload uint meshlets[32];`. */
+static bool group_value(P *p, Global *g) {
+    const Token *keyword = advance(p);
+    memset(g, 0, sizeof *g);
+    g->offset = keyword->offset;
+    TRY(type_name_(p, &g->ty));
+    const Token *name = expect(p, K_IDENTIFIER);
+    TRY(name);
+    g->name = text_of(p, name);
+    TRY(array_count(p, &g->count));
+    return expect(p, K_SEMICOLON) != 0;
+}
+
+/* `compute(8, 8) { }`, `task(32) { }`, `mesh(32) triangles(64, 124) { }`:
+   a group's threads, then for a mesh stage what it draws and the most
+   vertices and primitives it writes. */
+static bool stage_header(P *p, Stage *stage, int which) {
+    TRY(expect(p, K_L_PAREN));
+    for (uint32_t i = 0; i < 3; i++) stage->threads[i] = 1;
+    for (uint32_t i = 0;; i++) {
+        if (i == 3) return FAIL(peek(p)->offset, "a group is at most three numbers of threads across: x, y and z"), false;
+        TRY(count_number(p, &stage->threads[i], "a group's threads"));
+        if (!eat(p, K_COMMA)) break;
+    }
+    TRY(expect(p, K_R_PAREN));
+    if (which != WHERE_MESH) return true;
+    const Token *shape = expect(p, K_IDENTIFIER);
+    TRY(shape);
+    Str word = text_of(p, shape);
+    if (str_is(word, "triangles")) stage->topology = TOPOLOGY_TRIANGLES;
+    else if (str_is(word, "lines")) stage->topology = TOPOLOGY_LINES;
+    else return FAIL(shape->offset, "a mesh stage draws `triangles` or `lines`, and the most of each it writes: `mesh(32) triangles(64, 124)`"), false;
+    TRY(expect(p, K_L_PAREN));
+    TRY(count_number(p, &stage->vertices, "how many vertices a mesh stage writes"));
+    TRY(expect(p, K_COMMA));
+    TRY(count_number(p, &stage->primitives, "how many primitives a mesh stage writes"));
+    return expect(p, K_R_PAREN) != 0;
 }
 
 static bool uniform_block(P *p, Block *b) {
@@ -492,9 +634,30 @@ static bool function(P *p, Function *f) {
 
 #define PUSH_INTO(vec, T, call) do { T *item_ = VEC_PUSH(c->scratch, &vec, T); TRY(item_); TRY(call); } while (0)
 
+/* A stage's body, once: the one each kind of stage has. */
+static bool stage_body(P *p, Program *out, int which, const Token *t) {
+    Stage stage;
+    memset(&stage, 0, sizeof stage);
+    stage.offset = t->offset;
+    stage.present = true;
+    if (which >= WHERE_COMPUTE) TRY(stage_header(p, &stage, which));
+    TRY(block(p, &stage.body));
+    Stage *slot = &out->stages[which];
+    if (slot->present) return FAIL(t->offset, "a second %s stage; there is one of each", stage_name[which]), false;
+    *slot = stage;
+    return true;
+}
+
+/* The words that start a declaration without being a keyword, so that
+   outside a declaration they are names like any other. */
+static int new_stage(Str word) {
+    return str_is(word, "compute") ? WHERE_COMPUTE : str_is(word, "task") ? WHERE_TASK : str_is(word, "mesh") ? WHERE_MESH : -1;
+}
+
 bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
     P parser = { c, tokens, ntokens, 0 }, *p = &parser;
     Vec attributes = { 0 }, varyings = { 0 }, blocks = { 0 }, textures = { 0 }, constants = { 0 }, privates = { 0 }, functions = { 0 };
+    Vec buffers = { 0 }, images = { 0 }, shared = { 0 }, payload = { 0 }, structs = { 0 };
     memset(out, 0, sizeof *out);
     while (!is(p, K_EOF)) {
         const Token *t = peek(p);
@@ -517,22 +680,40 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
             break;
         }
         case K_VERTEX:
-        case K_FRAGMENT: {
+        case K_FRAGMENT:
             advance(p);
-            Stage stage = { { 0, 0 }, t->offset, true };
-            TRY(block(p, &stage.body));
-            Stage *slot = t->kind == K_VERTEX ? &out->vertex : &out->fragment;
-            if (slot->present) return FAIL(t->offset, "a second %s stage; there is one of each", t->kind == K_VERTEX ? "vertex" : "fragment"), false;
-            *slot = stage;
+            TRY(stage_body(p, out, t->kind == K_VERTEX ? WHERE_VERTEX : WHERE_FRAGMENT, t));
             break;
-        }
         case K_IDENTIFIER: {
             Str word = text_of(p, t);
+            int stage = new_stage(word);
+            if (stage >= 0 && peek_at(p, 1)->kind == K_L_PAREN) {
+                advance(p);
+                TRY(stage_body(p, out, stage, t));
+                break;
+            }
+            if (str_is(word, "struct")) {
+                PUSH_INTO(structs, Struct, structure(p, item_));
+                break;
+            }
+            if (str_is(word, "buffer") || str_is(word, "readonly")) {
+                PUSH_INTO(buffers, Global, buffer(p, item_, &structs));
+                break;
+            }
+            if (str_is(word, "shared")) {
+                PUSH_INTO(shared, Global, group_value(p, item_));
+                break;
+            }
+            if (str_is(word, "payload")) {
+                PUSH_INTO(payload, Global, group_value(p, item_));
+                break;
+            }
             int ty = type_from_name(word);
             if (ty < 0) return FAIL(t->offset, "`%S` is not a type, and nothing else may start a declaration", word), false;
             /* `texture2d atlas : 0;` against `vec4 shade(...) { }`. */
             if (peek_at(p, 2)->kind == K_L_PAREN) PUSH_INTO(functions, Function, function(p, item_));
             else if (ty_texture(ty)) PUSH_INTO(textures, Global, global(p, item_, ty, true));
+            else if (ty_image(ty)) PUSH_INTO(images, Global, global(p, item_, ty, true));
             else return FAIL(t->offset, "a value declared here has to be `const`, and anything else here has to be a function"), false;
             break;
         }
@@ -546,5 +727,10 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
     out->constants = constants.items, out->nconstants = constants.n;
     out->privates = privates.items, out->nprivates = privates.n;
     out->functions = functions.items, out->nfunctions = functions.n;
+    out->buffers = buffers.items, out->nbuffers = buffers.n;
+    out->images = images.items, out->nimages = images.n;
+    out->shared = shared.items, out->nshared = shared.n;
+    out->payload = payload.items, out->npayload = payload.n;
+    out->structs = structs.items, out->nstructs = structs.n;
     return true;
 }

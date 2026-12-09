@@ -19,6 +19,9 @@ pub const Shader = struct {
     /// is fine in the language and that HLSL cannot say is listed with the
     /// reason, and is still held to SPIR-V and to the text emitters.
     hlsl_valid: bool = true,
+    /// For one of `modern`: whether HLSL 5.0 says it too - a compute stage
+    /// with no wave and no table.
+    hlsl_50: bool = false,
 };
 
 pub const all = [_]Shader{
@@ -48,6 +51,23 @@ pub const all = [_]Shader{
 
 /// How many of `all` the golden hashes cover.
 pub const pinned = 12;
+
+/// Shaders with something newer than a vertex and a fragment stage - a
+/// compute, task or mesh stage, buffers, images, shared memory, atomics,
+/// barriers, waves, tables - each its own file in `corpus/`, which says
+/// what it is aimed at. HLSL 6.6, DXIL and SPIR-V 1.5 say every one; GLSL
+/// none.
+pub const modern = [_]Shader{
+    .{ .name = "particles", .source = @embedFile("corpus/particles.fxs"), .hlsl_50 = true },
+    .{ .name = "histogram", .source = @embedFile("corpus/histogram.fxs"), .hlsl_50 = true },
+    .{ .name = "images", .source = @embedFile("corpus/images.fxs"), .hlsl_50 = true },
+    .{ .name = "atomics", .source = @embedFile("corpus/atomics.fxs"), .hlsl_50 = true },
+    .{ .name = "waves", .source = @embedFile("corpus/waves.fxs") },
+    .{ .name = "meshlets", .source = @embedFile("corpus/meshlets.fxs") },
+    .{ .name = "mesh lines", .source = @embedFile("corpus/mesh_lines.fxs") },
+    .{ .name = "bindless", .source = @embedFile("corpus/bindless.fxs") },
+    .{ .name = "vertex pulling", .source = @embedFile("corpus/vertex_pulling.fxs") },
+};
 
 /// The sprite shader: an instanced quad, a texture, a matrix from a block.
 pub const sprites =

@@ -1,0 +1,33 @@
+// A draw that picks its material by number: a table of textures and a table
+// of buffers, each indexed by what a vertex hands the fragment stage.
+struct Material {
+    vec4 tint;
+    float roughness;
+    uint picture;
+}
+
+attribute vec3 corner : 0;
+attribute vec2 coordinate : 1;
+attribute uint material : 2;
+
+uniform Frame : 0 {
+    mat4 view_projection;
+}
+
+texture2d pictures[] : 0;
+readonly buffer Material materials[] : 1;
+
+varying vec2 uv;
+varying int chosen;
+
+vertex {
+    uv = coordinate;
+    chosen = int(material);
+    position = view_projection * vec4(corner, 1.0);
+}
+
+fragment {
+    uint which = uint(chosen);
+    vec4 colour = sample(pictures[materials[0][which].picture], uv) * materials[0][which].tint;
+    target = vec4(colour.rgb * (1.0 - materials[0][which].roughness), float(buffer_length(materials[0])));
+}

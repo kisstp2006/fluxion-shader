@@ -1,0 +1,27 @@
+// Particles moved by forces: a writable buffer of structs, a readonly buffer
+// of vectors, a uniform block, and a group of 64 threads.
+struct Particle {
+    vec4 place;
+    vec4 velocity;
+    float age;
+    uint seed;
+}
+
+uniform Step : 0 {
+    float delta;
+    uint count;
+}
+
+buffer Particle particles : 0;
+readonly buffer vec4 forces : 0;
+
+compute(64) {
+    uint index = global_id.x;
+    if (index < count) {
+        vec4 force = forces[index % buffer_length(forces)];
+        particles[index].velocity += force * delta;
+        particles[index].place += particles[index].velocity * delta;
+        particles[index].age = particles[index].age + delta;
+        particles[index].seed = particles[index].seed * 1664525u + 1013904223u;
+    }
+}

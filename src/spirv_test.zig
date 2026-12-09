@@ -729,6 +729,12 @@ test "spirv-cross reads every module back as HLSL" {
     }
 }
 
+test "every stage of the modern corpus is SPIR-V 1.5, HLSL 6.6 and DXIL the tools take" {
+    if (toolchain.find(.dxc) == null) std.debug.print("\ndxc is not installed: the modern corpus's HLSL is not compiled\n", .{});
+    if (toolchain.dxcDirectory() == null) std.debug.print("\nDXC was not fetched: the modern corpus has no DXIL\n", .{});
+    for (corpus.modern) |entry| try toolchain.checkModern(testing.allocator, entry.name, entry.source, entry.hlsl_50);
+}
+
 test "dxc compiles the HLSL the library already wrote, as shader model 6.0 and 5.1" {
     if (toolchain.find(.dxc) == null) {
         std.debug.print("\ndxc is not installed: skipping\n", .{});

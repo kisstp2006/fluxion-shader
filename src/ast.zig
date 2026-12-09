@@ -48,6 +48,12 @@ pub const Type = enum {
     /// Six square pictures, the faces of a cube, read by a direction from
     /// its middle: a sky, a reflection, a light all round.
     texture_cube,
+    /// A picture a compute, task or mesh stage writes, texel by texel, and
+    /// reads back: `image2d rgba16f output : 0;`. Only HLSL 6.6, DXIL and
+    /// SPIR-V say it, and HLSL 5.0 in a compute stage.
+    image2d,
+    image3d,
+    image2d_array,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -77,6 +83,9 @@ pub const Type = enum {
             .texture3d => "sampler3D",
             .texture2d_array => "sampler2DArray",
             .texture_cube => "samplerCube",
+            .image2d => "image2D",
+            .image3d => "image3D",
+            .image2d_array => "image2DArray",
         };
     }
 
@@ -103,6 +112,9 @@ pub const Type = enum {
             .texture3d => "Texture3D",
             .texture2d_array => "Texture2DArray",
             .texture_cube => "TextureCube",
+            .image2d => "RWTexture2D",
+            .image3d => "RWTexture3D",
+            .image2d_array => "RWTexture2DArray",
         };
     }
 
@@ -173,6 +185,10 @@ pub const Type = enum {
 
     /// What a texture is read at: a place on a picture, in a volume, on one of
     /// a picture's layers, or a direction from a cube's middle.
+    pub fn isImage(self: Type) bool {
+        return self == .image2d or self == .image3d or self == .image2d_array;
+    }
+
     pub fn coordinate(self: Type) Type {
         return if (self == .texture3d or self == .texture2d_array or self == .texture_cube) .vec3 else .vec2;
     }
@@ -343,9 +359,75 @@ pub const Builtin = enum {
     cross,
     // Matrices.
     transpose,
+    /// How many elements a buffer holds: a uint.
+    buffer_length,
+    /// How many texels across an image is: an ivec2, or an ivec3 for a
+    /// volume or layers.
+    image_size,
+    // An element of a buffer, of shared memory or a texel of an image,
+    // changed by one thread at a time: each gives back what was there.
+    atomic_add,
+    atomic_min,
+    atomic_max,
+    atomic_and,
+    atomic_or,
+    atomic_xor,
+    atomic_exchange,
+    atomic_compare_exchange,
+    // Every thread of the group waits here, and sees what the others wrote.
+    group_barrier,
+    device_barrier,
+    all_barrier,
+    // A mesh stage's counts, and a task stage's groups of mesh stages.
+    set_mesh_outputs,
+    dispatch_mesh,
+    // The threads of a wave, the lanes of one instruction.
+    wave_lane_count,
+    wave_lane_index,
+    wave_is_first_lane,
+    wave_any,
+    wave_all,
+    wave_ballot,
+    wave_count_bits,
+    wave_prefix_count_bits,
+    wave_read_first,
+    wave_read_lane,
+    wave_sum,
+    wave_product,
+    wave_min,
+    wave_max,
+    wave_and,
+    wave_or,
+    wave_xor,
+    wave_prefix_sum,
+    wave_prefix_product,
 
     pub fn fromName(name: []const u8) ?Builtin {
         return std.meta.stringToEnum(Builtin, name);
+    }
+};
+
+/// What a writable image holds, as the source names it after `image2d`:
+/// the C core's `fx_shader_image_format`, in its order.
+pub const ImageFormat = enum {
+    rgba32f,
+    rgba16f,
+    rgba8,
+    rgba8_snorm,
+    rg32f,
+    rg16f,
+    r32f,
+    r16f,
+    r11g11b10f,
+    rgb10a2,
+    rgba32ui,
+    rg32ui,
+    r32ui,
+    rgba32i,
+    r32i,
+
+    pub fn fromName(name: []const u8) ?ImageFormat {
+        return std.meta.stringToEnum(ImageFormat, name);
     }
 };
 // -------------------------------------------------------------------------

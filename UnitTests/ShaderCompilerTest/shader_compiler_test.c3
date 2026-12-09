@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 // The C3 module: the sprite shader to every target and to one, a mistake,
-// and the tokens. Run with `zig build test-c3 -Dc3c=<path to c3c>`.
+// the tokens, and a compute shader of the corpus to the targets that say it.
+// Run with `zig build test-c3 -Dc3c=<path to c3c>`.
 module fluxion::shadercompiler::tests;
 import fluxion::shadercompiler;
 import std::core::test;
@@ -25,6 +26,8 @@ fragment {
     target = sample(atlas, uv) * colour * strength;
 }
 `;
+
+const String PARTICLES = (String)$embed("../../src/corpus/particles.fxs");
 
 fn void every_target() @test
 {
@@ -64,6 +67,23 @@ fn void mistakes() @test
 	assert(!m.ok());
 	assert(m.log_text().starts_with("2:21: "));
 	assert(m.problem_list()[0].line == 2 && m.problem_list()[0].column == 21 && m.problem_list()[0].message.str().contains("nothing"));
+}
+
+fn void compute() @test
+{
+	shadercompiler::Options o = shadercompiler::default_options();
+	o.targets = shadercompiler::MODERN_TARGETS | 1 << shadercompiler::HLSL_50;
+	shadercompiler::Module* m = shadercompiler::compile(PARTICLES, o)!!;
+	defer m.free();
+	assert(m.has(COMPUTE) && !m.has(VERTEX) && m.group(COMPUTE).x == 64);
+	assert(m.spirv_version == 0x00010500 && m.words(shadercompiler::SPIRV_VULKAN, COMPUTE)[1] == 0x00010500);
+	assert(m.words(shadercompiler::SPIRV_VULKAN, VERTEX).len == 0);
+	assert(m.text(shadercompiler::HLSL_66, COMPUTE).contains("[numthreads(64, 1, 1)]"));
+	shadercompiler::Buffer particles = m.buffer_list()[0];
+	assert(particles.struct_name.str() == "Particle" && particles.writable == 1 && particles.stride == 48);
+	assert(particles.field_list().len == 4 && particles.field_list()[3].offset == 36);
+	assert(m.buffer_list()[1].writable == 0 && m.buffer_list()[1].stride == 16);
+	test::@error(shadercompiler::compile(PARTICLES), shadercompiler::COMPILE_FAILED);
 }
 
 fn void tokens() @test

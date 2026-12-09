@@ -2,7 +2,7 @@
 
 .{
     .name = .fluxion_shader,
-    .version = "0.2.1",
+    .version = "0.3.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x3900ee3c124ca116,
     .dependencies = .{
@@ -15,6 +15,13 @@
         .fluxion_foundation = .{
             .url = "git+https://github.com/kisstp2006/fluxion-foundation#e6d840da6883e2604f55a140177b3cc8814498c1",
             .hash = "fluxion_foundation-0.1.0-mkzx8FxDAAC21koYy6Gfa0wpFwQV0-8AuOrBLZsegVpZ",
+        },
+        // Microsoft's DirectX Shader Compiler, for the DXIL target on
+        // Windows: dxcompiler.dll and dxil.dll, installed beside the library.
+        .dxc = .{
+            .url = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip",
+            .hash = "N-V-__8AADssnQRsqSo0DMcmpkQhPvMVQB1jeNmvyKD6QW6n",
+            .lazy = true,
         },
     },
     .paths = .{

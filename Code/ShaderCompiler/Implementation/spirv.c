@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: BSL-1.0 */
-/* The tree, written out as SPIR-V 1.0 for Vulkan: one module per stage.
+/* The tree, written out as SPIR-V for Vulkan: one module per stage.
    Capability Shader, Logical addressing, GLSL450 memory; varyings at
    Location = position in the declaration list; uniform blocks and textures
    in a descriptor set each, binding = slot; std140 offsets from `check`.
    Types and constants are interned, so each is written once and before its
-   use; only what the stage reaches is written. */
+   use; only what the stage reaches is written. A shader of the vertex and
+   fragment stages alone, with nothing newer, is SPIR-V 1.0; one with a
+   compute, task or mesh stage, a buffer, an image, shared memory, an
+   atomic, a barrier, a wave or a table is SPIR-V 1.5, whose entry point
+   lists every global it uses. */
 #include "internal.h"
 
 enum {
@@ -24,10 +28,54 @@ enum {
     OP_LOOP_MERGE = 246, OP_SELECTION_MERGE, OP_LABEL, OP_BRANCH, OP_BRANCH_CONDITIONAL, OP_KILL = 252,
     OP_RETURN = 253, OP_RETURN_VALUE, OP_UNREACHABLE,
 };
-enum { SC_UNIFORM_CONSTANT = 0, SC_INPUT = 1, SC_UNIFORM = 2, SC_OUTPUT = 3, SC_PRIVATE = 6, SC_FUNCTION = 7 };
-enum { D_BLOCK = 2, D_COL_MAJOR = 5, D_ARRAY_STRIDE = 6, D_MATRIX_STRIDE = 7, D_BUILT_IN = 11, D_FLAT = 14, D_LOCATION = 30, D_BINDING = 33, D_DESCRIPTOR_SET = 34, D_OFFSET = 35 };
-enum { BI_POSITION = 0, BI_FRAG_COORD = 15, BI_FRONT_FACING = 17, BI_FRAG_DEPTH = 22, BI_VERTEX_INDEX = 42, BI_INSTANCE_INDEX = 43 };
+enum {
+    OP_EXTENSION = 10, OP_TYPE_RUNTIME_ARRAY = 29, OP_IMAGE_TEXEL_POINTER = 60, OP_ARRAY_LENGTH = 68, OP_IMAGE_READ = 98,
+    OP_IMAGE_WRITE = 99, OP_IMAGE_QUERY_SIZE = 104, OP_CONTROL_BARRIER = 224, OP_ATOMIC_COMPARE_EXCHANGE = 230,
+    OP_GROUP_ELECT = 333, OP_GROUP_ALL = 334, OP_GROUP_ANY = 335, OP_GROUP_BROADCAST_FIRST = 338, OP_GROUP_BALLOT = 339,
+    OP_GROUP_BALLOT_BIT_COUNT = 342, OP_GROUP_SHUFFLE = 345, OP_EMIT_MESH_TASKS = 5294, OP_SET_MESH_OUTPUTS = 5295,
+};
+enum { SC_UNIFORM_CONSTANT = 0, SC_INPUT = 1, SC_UNIFORM = 2, SC_OUTPUT = 3, SC_WORKGROUP = 4, SC_PRIVATE = 6, SC_FUNCTION = 7, SC_IMAGE = 11, SC_STORAGE_BUFFER = 12, SC_TASK_PAYLOAD = 5402 };
+enum { D_BLOCK = 2, D_COL_MAJOR = 5, D_ARRAY_STRIDE = 6, D_MATRIX_STRIDE = 7, D_BUILT_IN = 11, D_FLAT = 14, D_NON_WRITABLE = 24, D_LOCATION = 30, D_BINDING = 33, D_DESCRIPTOR_SET = 34, D_OFFSET = 35, D_PER_PRIMITIVE = 5271, D_NON_UNIFORM = 5300 };
+enum {
+    BI_POSITION = 0, BI_FRAG_COORD = 15, BI_FRONT_FACING = 17, BI_FRAG_DEPTH = 22, BI_WORKGROUP_ID = 26, BI_LOCAL_INVOCATION_ID = 27,
+    BI_GLOBAL_INVOCATION_ID = 28, BI_LOCAL_INVOCATION_INDEX = 29, BI_SUBGROUP_SIZE = 36, BI_SUBGROUP_LOCAL_ID = 41,
+    BI_VERTEX_INDEX = 42, BI_INSTANCE_INDEX = 43, BI_LINE_INDICES = 5295, BI_TRIANGLE_INDICES = 5296, BI_CULL_PRIMITIVE = 5299
+};
 enum { STD_FLOOR = 8 };
+enum { VERSION_1_0 = 0x00010000u, VERSION_1_5 = 0x00010500u };
+enum { MODE_ORIGIN_UPPER_LEFT = 7, MODE_DEPTH_REPLACING = 12, MODE_LOCAL_SIZE = 17, MODE_OUTPUT_VERTICES = 26, MODE_OUTPUT_LINES = 5269, MODE_OUTPUT_PRIMITIVES = 5270, MODE_OUTPUT_TRIANGLES = 5298 };
+enum { SCOPE_DEVICE = 1, SCOPE_WORKGROUP = 2, SCOPE_SUBGROUP = 3 };
+enum { GROUP_REDUCE = 0, GROUP_EXCLUSIVE_SCAN = 2 };
+/* What each stage is to OpEntryPoint, by WHERE_*. */
+static const uint32_t execution_model[STAGE_COUNT] = { 0, 4, 5, 5364, 5365 };
+
+/* The capabilities after Shader, in the order they are written. */
+enum {
+    CAP_IMAGE_QUERY, CAP_EXTENDED_FORMATS, CAP_MESH, CAP_GROUP, CAP_VOTE, CAP_ARITHMETIC, CAP_BALLOT, CAP_SHUFFLE,
+    CAP_RUNTIME_ARRAY, CAP_NON_UNIFORM, CAP_SAMPLED_NON_UNIFORM, CAP_STORAGE_NON_UNIFORM, CAP_COUNT
+};
+static const uint16_t capability_number[CAP_COUNT] = { 50, 49, 5283, 61, 62, 63, 64, 65, 5302, 5301, 5307, 5308 };
+
+/* An atomic's instruction, for an int and for a uint, from B_ATOMIC_ADD on. */
+static const uint16_t atomic_ops[][2] = {
+    { 234, 234 }, { 236, 237 }, { 238, 239 }, { 240, 240 }, { 241, 241 }, { 242, 242 }, { 229, 229 }, { 230, 230 },
+};
+/* A wave's arithmetic, for an int, a uint and a float, from B_WAVE_SUM on. */
+static const uint16_t wave_ops[][3] = {
+    { 349, 349, 350 }, { 351, 351, 352 }, { 353, 354, 355 }, { 356, 357, 358 }, { 359, 359, 0 }, { 360, 360, 0 },
+    { 361, 361, 0 }, { 349, 349, 350 }, { 351, 351, 352 },
+};
+/* A barrier's memory scope and its semantics, from B_GROUP_BARRIER on:
+   AcquireRelease (8) of WorkgroupMemory (0x100), or of UniformMemory and
+   ImageMemory (0x40 | 0x800), or of all three. */
+static const uint32_t barrier_scope[3] = { SCOPE_WORKGROUP, SCOPE_DEVICE, SCOPE_DEVICE };
+static const uint32_t barrier_semantics[3] = { 0x108, 0x848, 0x948 };
+/* The inputs a group's thread is told, in BIND_GLOBAL_ID's order, then a
+   wave's lane count and lane. */
+enum { GROUP_INPUTS = 6 };
+static const uint16_t group_builtin[GROUP_INPUTS] = {
+    BI_GLOBAL_INVOCATION_ID, BI_WORKGROUP_ID, BI_LOCAL_INVOCATION_ID, BI_LOCAL_INVOCATION_INDEX, BI_SUBGROUP_SIZE, BI_SUBGROUP_LOCAL_ID
+};
 
 /* The instruction an operator is, by the kind of number it works on:
    int, uint, float, bool. 0 is a combination the language does not have. */
@@ -59,8 +107,9 @@ struct Spirv {
     Arena *a;
     const Program *p;
     int stage;
-    uint32_t uniform_set, texture_set;
-    bool names, image_query;
+    SpirvSets sets;
+    bool names, modern;
+    uint32_t caps; /* a bit per CAP_* */
     const char *reason;
     uint32_t next_id, std450;
     Vec entry_points, execution_modes, debug, annotations, globals, functions, head;
@@ -72,6 +121,8 @@ struct Spirv {
     uint8_t *function_state;
     bool *constant_active, *constant_seen;
     uint32_t position_var, target_var, vertex_index_var, instance_index_var, frag_coord_var, front_facing_var, frag_depth_var;
+    uint32_t *buffer_vars, *buffer_elements, *buffer_blocks, *image_vars, *shared_vars;
+    uint32_t payload_var, indices_var, cull_var, group_vars[GROUP_INPUTS];
     Vec interface, function_order, vars, code, locals;
     uint32_t depth;
     bool terminated;
@@ -81,6 +132,8 @@ typedef struct Spirv X;
 static void unsupported(X *x, const char *reason) {
     if (!x->reason) x->reason = reason;
 }
+
+static void needs(X *x, int capability) { x->caps |= 1u << capability; }
 
 /* ------------------------------------------------------------------ words */
 
@@ -277,15 +330,175 @@ static uint32_t field_type(X *x, const Field *f) {
 
 /* ------------------------------------------------------------- variables */
 
+/* From SPIR-V 1.4 the entry point lists every global, not only its inputs
+   and outputs; a module that is 1.5 lists each as it is made. */
 static uint32_t global_variable(X *x, uint32_t class, uint32_t ty) {
     uint32_t pointer = pointer_to(x, class, ty);
-    return RESULT(&x->globals, OP_VARIABLE, pointer, class);
+    uint32_t v = RESULT(&x->globals, OP_VARIABLE, pointer, class);
+    if (x->modern) put_word(x, &x->interface, v);
+    return v;
 }
 
 static uint32_t interface_variable(X *x, uint32_t class, int ty) {
     uint32_t t = type_id(x, ty), v = global_variable(x, class, t);
-    put_word(x, &x->interface, v);
+    if (!x->modern) put_word(x, &x->interface, v);
     return v;
+}
+
+/* An array that is a type of its own, never another's: an array in shared
+   memory, the payload or an output has no stride, and a uniform's has. */
+static uint32_t fresh_array(X *x, uint32_t element, uint32_t length) {
+    Value count = const_uint(x, length);
+    uint32_t id = new_id(x);
+    EMIT(&x->globals, OP_TYPE_ARRAY, id, element, count.id);
+    return id;
+}
+
+static uint32_t fresh_struct(X *x, const uint32_t *members, uint32_t n) {
+    uint32_t id = new_id(x);
+    put_word(x, &x->globals, (n + 2) << 16 | OP_TYPE_STRUCT);
+    put_word(x, &x->globals, id);
+    put_words(x, &x->globals, members, n);
+    return id;
+}
+
+static void member_name(X *x, uint32_t id, uint32_t member, Str name) {
+    put_word(x, &x->debug, (3 + name.n / 4 + 1) << 16 | OP_MEMBER_NAME);
+    put_word(x, &x->debug, id);
+    put_word(x, &x->debug, member);
+    put_string(x, &x->debug, name.p, name.n);
+}
+
+static void bind_at(X *x, uint32_t variable, uint32_t set, uint32_t binding) {
+    DECORATE(variable, D_DESCRIPTOR_SET, set);
+    DECORATE(variable, D_BINDING, binding);
+}
+
+/* A matrix member is a column per register, as a uniform block's is. */
+static void matrix_layout(X *x, uint32_t id, uint32_t member, int ty) {
+    if (!ty_matrix(ty)) return;
+    decorate_member(x, id, member, D_COL_MAJOR, 0, false);
+    decorate_member(x, id, member, D_MATRIX_STRIDE, 16, true);
+}
+
+static uint32_t storage_image_type(X *x, const Global *image) {
+    const Format *f = &formats[image->format];
+    if (f->extended) needs(x, CAP_EXTENDED_FORMATS);
+    uint32_t sampled = type_id(x, ty_base(f->value));
+    return INTERN(OP_TYPE_IMAGE, sampled, image->ty == T_IMAGE3D ? 2u : 1u, 0, image->ty == T_IMAGE2D_ARRAY, 0, 2, f->spirv);
+}
+
+/* A buffer: a Block of one runtime array of its elements, at the stride
+   `check` laid them out at; a table, a runtime array of such blocks. */
+static void declare_buffer(X *x, uint32_t index) {
+    const Program *p = x->p;
+    const Global *b = &p->buffers[index];
+    uint32_t element, stride;
+    if (b->ty == T_STRUCT) {
+        const Struct *st = &p->structs[b->structure];
+        uint32_t *members = arena_alloc(x->a, (st->nfields + 1) * 4);
+        if (!members) return;
+        for (uint32_t i = 0; i < st->nfields; i++) members[i] = type_id(x, st->fields[i].ty);
+        element = fresh_struct(x, members, st->nfields);
+        for (uint32_t i = 0; i < st->nfields; i++) {
+            decorate_member(x, element, i, D_OFFSET, st->fields[i].byte_offset, true);
+            matrix_layout(x, element, i, st->fields[i].ty);
+            if (x->names) member_name(x, element, i, st->fields[i].name);
+        }
+        if (x->names) name_of(x, element, st->name);
+        stride = st->size;
+    } else {
+        element = type_id(x, b->ty);
+        stride = ty_size_in_block(b->ty);
+    }
+    uint32_t runtime = new_id(x);
+    EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, runtime, element);
+    DECORATE(runtime, D_ARRAY_STRIDE, stride);
+    uint32_t block = fresh_struct(x, &runtime, 1);
+    DECORATE0(block, D_BLOCK);
+    decorate_member(x, block, 0, D_OFFSET, 0, true);
+    if (!b->writable) decorate_member(x, block, 0, D_NON_WRITABLE, 0, false);
+    if (b->ty != T_STRUCT) matrix_layout(x, block, 0, b->ty);
+    uint32_t held = block;
+    if (b->bindless) {
+        needs(x, CAP_RUNTIME_ARRAY);
+        needs(x, CAP_NON_UNIFORM);
+        needs(x, CAP_STORAGE_NON_UNIFORM);
+        held = new_id(x);
+        EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, held, block);
+    }
+    uint32_t v = global_variable(x, SC_STORAGE_BUFFER, held);
+    if (b->bindless) bind_at(x, v, x->sets.bindless + b->slot, 0);
+    else bind_at(x, v, b->writable ? x->sets.storage : x->sets.texture, b->slot);
+    if (x->names) name_of(x, v, b->name);
+    x->buffer_vars[index] = v;
+    x->buffer_elements[index] = element;
+    x->buffer_blocks[index] = block;
+}
+
+/* The payload a task stage hands its mesh stage: a struct of what the source
+   declared, in its order. */
+static void declare_payload(X *x) {
+    const Program *p = x->p;
+    uint32_t *members = arena_alloc(x->a, (p->npayload + 1) * 4);
+    if (!members) return;
+    for (uint32_t i = 0; i < p->npayload; i++) {
+        uint32_t each = type_id(x, p->payload[i].ty);
+        members[i] = p->payload[i].count ? fresh_array(x, each, p->payload[i].count) : each;
+    }
+    uint32_t type = fresh_struct(x, members, p->npayload);
+    x->payload_var = global_variable(x, SC_TASK_PAYLOAD, type);
+    if (x->names) {
+        name_of(x, type, S("FluxionPayload"));
+        name_of(x, x->payload_var, S("fluxion_payload"));
+        for (uint32_t i = 0; i < p->npayload; i++) member_name(x, type, i, p->payload[i].name);
+    }
+}
+
+/* A mesh stage's outputs: arrays of a vertex's and of a primitive's. */
+static uint32_t output_array(X *x, int ty, uint32_t length, Str name) {
+    uint32_t array = fresh_array(x, type_id(x, ty), length), v = global_variable(x, SC_OUTPUT, array);
+    if (x->names) name_of(x, v, name);
+    return v;
+}
+
+static void declare_mesh_outputs(X *x) {
+    const Program *p = x->p;
+    const Stage *st = &p->stages[WHERE_MESH];
+    for (uint32_t i = 0; i < p->nvaryings; i++) {
+        uint32_t v = x->varying_vars[i] = output_array(x, p->varyings[i].ty, st->vertices, p->varyings[i].name);
+        DECORATE(v, D_LOCATION, i);
+        if (p->varyings[i].ty == T_INT) DECORATE0(v, D_FLAT);
+    }
+    x->position_var = output_array(x, T_VEC4, st->vertices, S("fluxion_position"));
+    DECORATE(x->position_var, D_BUILT_IN, BI_POSITION);
+    bool lines = st->topology == TOPOLOGY_LINES;
+    x->indices_var = output_array(x, lines ? T_UVEC2 : T_UVEC3, st->primitives, S("fluxion_indices"));
+    DECORATE(x->indices_var, D_BUILT_IN, lines ? BI_LINE_INDICES : BI_TRIANGLE_INDICES);
+}
+
+static uint32_t cull_variable(X *x) {
+    if (x->cull_var) return x->cull_var;
+    x->cull_var = output_array(x, T_BOOL, x->p->stages[WHERE_MESH].primitives, S("fluxion_cull_primitive"));
+    DECORATE(x->cull_var, D_BUILT_IN, BI_CULL_PRIMITIVE);
+    DECORATE0(x->cull_var, D_PER_PRIMITIVE);
+    return x->cull_var;
+}
+
+/* What a group's thread is told: `which` is 0 to 3 for BIND_GLOBAL_ID on,
+   and 4 and 5 for a wave's lane count and lane. */
+static uint32_t group_input(X *x, uint32_t which) {
+    uint32_t *slot = &x->group_vars[which];
+    if (*slot) return *slot;
+    static const char *const label[GROUP_INPUTS] = {
+        "fluxion_global_id", "fluxion_group_id", "fluxion_local_id", "fluxion_local_index", "fluxion_lane_count", "fluxion_lane_index"
+    };
+    *slot = global_variable(x, SC_INPUT, type_id(x, which == 0 || which == 1 || which == 2 ? T_UVEC3 : T_UINT));
+    DECORATE(*slot, D_BUILT_IN, group_builtin[which]);
+    /* A fragment stage's whole-number inputs are not interpolated. */
+    if (x->stage == WHERE_FRAGMENT) DECORATE0(*slot, D_FLAT);
+    if (x->names) name_of(x, *slot, S(label[which]));
+    return *slot;
 }
 
 static uint32_t private_variable(X *x, uint32_t index) {
@@ -319,6 +532,8 @@ static uint32_t builtin_input(X *x, uint32_t which) {
 
 static void declare_interface(X *x) {
     const Program *p = x->p;
+    if (x->stage == WHERE_MESH) declare_mesh_outputs(x);
+    if (x->stage != WHERE_VERTEX && x->stage != WHERE_FRAGMENT) return;
     if (x->stage == WHERE_VERTEX)
         for (uint32_t i = 0; i < p->nattributes; i++) {
             uint32_t v = x->attribute_vars[i] = interface_variable(x, SC_INPUT, p->attributes[i].ty);
@@ -370,7 +585,7 @@ static void declare_resources(X *x) {
             }
         }
         uint32_t v = x->block_vars[i] = global_variable(x, SC_UNIFORM, id);
-        DECORATE(v, D_DESCRIPTOR_SET, x->uniform_set);
+        DECORATE(v, D_DESCRIPTOR_SET, x->sets.uniform);
         DECORATE(v, D_BINDING, b->slot);
         if (x->names) {
             name_of(x, id, b->name);
@@ -382,12 +597,35 @@ static void declare_resources(X *x) {
         }
     }
     for (uint32_t i = 0; i < p->ntextures; i++) {
-        uint32_t t = type_id(x, p->textures[i].ty);
+        const Global *texture = &p->textures[i];
+        uint32_t t = type_id(x, texture->ty);
+        if (texture->bindless) {
+            needs(x, CAP_RUNTIME_ARRAY);
+            needs(x, CAP_NON_UNIFORM);
+            needs(x, CAP_SAMPLED_NON_UNIFORM);
+            uint32_t table = new_id(x);
+            EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, table, t);
+            t = table;
+        }
         uint32_t v = x->texture_vars[i] = global_variable(x, SC_UNIFORM_CONSTANT, t);
-        DECORATE(v, D_DESCRIPTOR_SET, x->texture_set);
-        DECORATE(v, D_BINDING, p->textures[i].slot);
-        if (x->names) name_of(x, v, p->textures[i].name);
+        DECORATE(v, D_DESCRIPTOR_SET, texture->bindless ? x->sets.bindless + texture->slot : x->sets.texture);
+        DECORATE(v, D_BINDING, texture->bindless ? 0 : texture->slot);
+        if (x->names) name_of(x, v, texture->name);
     }
+    for (uint32_t i = 0; i < p->nbuffers; i++) declare_buffer(x, i);
+    for (uint32_t i = 0; i < p->nimages; i++) {
+        uint32_t v = x->image_vars[i] = global_variable(x, SC_UNIFORM_CONSTANT, storage_image_type(x, &p->images[i]));
+        bind_at(x, v, x->sets.storage, p->images[i].slot);
+        if (x->names) name_of(x, v, p->images[i].name);
+    }
+    if (stage_has_group(x->stage))
+        for (uint32_t i = 0; i < p->nshared; i++) {
+            const Global *g = &p->shared[i];
+            uint32_t each = type_id(x, g->ty);
+            uint32_t v = x->shared_vars[i] = global_variable(x, SC_WORKGROUP, g->count ? fresh_array(x, each, g->count) : each);
+            if (x->names) name_of(x, v, g->name);
+        }
+    if ((x->stage == WHERE_TASK || x->stage == WHERE_MESH) && p->npayload) declare_payload(x);
 }
 
 /* ------------------------------------------------ what the stage reaches */
@@ -639,6 +877,129 @@ static Value uniform_field(X *x, uint32_t block, uint32_t field, const Value *wh
     return load(x, chain, f->ty);
 }
 
+/* ---------------------------------------------- buffers, images, outputs */
+
+static uint32_t chain(X *x, uint32_t class, uint32_t pointee, const uint32_t *ids, uint32_t n) {
+    return emit_result(x, &x->code, OP_ACCESS_CHAIN, pointer_to(x, class, pointee), ids, n);
+}
+#define CHAIN(class, pointee, ...) chain(x, (class), (pointee), N(__VA_ARGS__))
+
+static uint32_t non_uniform(X *x, uint32_t id) {
+    DECORATE0(id, D_NON_UNIFORM);
+    return id;
+}
+
+/* Where an element or a field is, for what is read and written through a
+   pointer: a buffer's element or its field, shared memory, the payload, a
+   mesh stage's vertex or primitive. 0 for anything else. */
+static uint32_t pointer_of(X *x, const Expr *e, int *ty) {
+    const Program *p = x->p;
+    if (e->kind == E_FIELD) {
+        int element;
+        uint32_t base = pointer_of(x, e->x, &element);
+        const Struct *st = &p->structs[p->buffers[base_name(e->x)->a].structure];
+        *ty = st->fields[e->a].ty;
+        Value member = const_int(x, (int32_t)e->a);
+        return base ? CHAIN(SC_STORAGE_BUFFER, type_id(x, *ty), base, member.id) : 0;
+    }
+    if (e->kind == E_NAME) {
+        if (e->bind == BIND_SHARED) return *ty = p->shared[e->a].ty, x->shared_vars[e->a];
+        if (e->bind != BIND_PAYLOAD) return 0;
+        *ty = p->payload[e->a].ty;
+        Value member = const_int(x, (int32_t)e->a);
+        return CHAIN(SC_TASK_PAYLOAD, type_id(x, *ty), x->payload_var, member.id);
+    }
+    if (e->kind != E_INDEX) return 0;
+    const Expr *base = e->x;
+    Value zero = const_int(x, 0);
+    if (base->kind == E_INDEX) {
+        /* An element of a buffer out of a table. */
+        uint32_t index = base->x->a;
+        const Global *b = &p->buffers[index];
+        Value table = evaluate(x, base->y), which = evaluate(x, e->y);
+        *ty = b->ty;
+        uint32_t element = b->ty == T_STRUCT ? x->buffer_elements[index] : type_id(x, b->ty);
+        return non_uniform(x, CHAIN(SC_STORAGE_BUFFER, element, x->buffer_vars[index], table.id, zero.id, which.id));
+    }
+    if (base->kind != E_NAME) return 0;
+    uint32_t variable, class = SC_OUTPUT;
+    Value member = zero;
+    switch (base->bind) {
+    case BIND_BUFFER: {
+        const Global *b = &p->buffers[base->a];
+        Value which = evaluate(x, e->y);
+        *ty = b->ty;
+        uint32_t element = b->ty == T_STRUCT ? x->buffer_elements[base->a] : type_id(x, b->ty);
+        return CHAIN(SC_STORAGE_BUFFER, element, x->buffer_vars[base->a], zero.id, which.id);
+    }
+    case BIND_SHARED: {
+        Value which = evaluate(x, e->y);
+        *ty = p->shared[base->a].ty;
+        return CHAIN(SC_WORKGROUP, type_id(x, *ty), x->shared_vars[base->a], which.id);
+    }
+    case BIND_PAYLOAD: {
+        member = const_int(x, (int32_t)base->a);
+        Value which = evaluate(x, e->y);
+        *ty = p->payload[base->a].ty;
+        return CHAIN(SC_TASK_PAYLOAD, type_id(x, *ty), x->payload_var, member.id, which.id);
+    }
+    case BIND_POSITION: variable = x->position_var, *ty = T_VEC4; break;
+    case BIND_VARYING: variable = x->varying_vars[base->a], *ty = p->varyings[base->a].ty; break;
+    case BIND_INDICES: variable = x->indices_var, *ty = base->ty; break;
+    case BIND_CULL_PRIMITIVE: variable = cull_variable(x), *ty = T_BOOL; break;
+    default: return 0;
+    }
+    Value which = evaluate(x, e->y);
+    return CHAIN(class, type_id(x, *ty), variable, which.id);
+}
+
+/* A texel of a writable image, read as four components and cut to what its
+   format holds; written widened to four. */
+static uint32_t image_loaded(X *x, uint32_t index) {
+    uint32_t type = storage_image_type(x, &x->p->images[index]);
+    return RESULT(&x->code, OP_LOAD, type, x->image_vars[index]);
+}
+
+static Value image_read(X *x, uint32_t index, Value at) {
+    int value = formats[x->p->images[index].format].value, lane = ty_base(value);
+    uint32_t image = image_loaded(x, index);
+    Value texel = VALUE(OP_IMAGE_READ, ty_vector_of(lane, 4), image, at.id);
+    static const uint32_t leading[3] = { 0, 1, 2 };
+    uint32_t width = ty_components(value);
+    return width == 4 ? texel : pick(x, texel, leading, width);
+}
+
+static void image_write(X *x, uint32_t index, Value at, Value v) {
+    uint32_t image = image_loaded(x, index), width = ty_components(v.ty), texel = v.id;
+    if (width < 4) {
+        int lane = ty_base(v.ty);
+        Value zero = lane == T_FLOAT ? const_float(x, 0.0f) : lane == T_INT ? const_int(x, 0) : const_uint(x, 0);
+        uint32_t parts[4] = { v.id, zero.id, zero.id, zero.id };
+        texel = emit_result(x, &x->code, OP_COMPOSITE_CONSTRUCT, type_id(x, ty_vector_of(lane, 4)), parts, 5 - width);
+    }
+    EMIT(&x->code, OP_IMAGE_WRITE, image, at.id, texel);
+}
+
+/* A texture out of a table: its combined image and sampler, non-uniform. */
+static Value table_texture(X *x, const Expr *e) {
+    uint32_t index = e->x->a;
+    int ty = x->p->textures[index].ty;
+    Value which = evaluate(x, e->y);
+    uint32_t pointer = non_uniform(x, CHAIN(SC_UNIFORM_CONSTANT, type_id(x, ty), x->texture_vars[index], which.id));
+    uint32_t loaded = non_uniform(x, RESULT(&x->code, OP_LOAD, type_id(x, ty), pointer));
+    return (Value){ loaded, (uint8_t)ty, KNOWN_NONE, { 0 } };
+}
+
+static Value element_value(X *x, const Expr *e) {
+    const Expr *base = e->x;
+    if (base->kind == E_NAME && base->bind == BIND_TEXTURE) return table_texture(x, e);
+    if (base->kind == E_NAME && base->bind == BIND_IMAGE) return image_read(x, base->a, evaluate(x, e->y));
+    int ty;
+    uint32_t pointer = pointer_of(x, e, &ty);
+    if (!pointer) return unsupported(x, "an element of what is not an array"), (Value){ 0 };
+    return load(x, pointer, ty);
+}
+
 static Value name_value(X *x, const Expr *e) {
     const Program *p = x->p;
     switch (e->bind) {
@@ -662,6 +1023,13 @@ static Value name_value(X *x, const Expr *e) {
     }
     case BIND_TEXTURE: return load(x, x->texture_vars[e->a], p->textures[e->a].ty);
     case BIND_UNIFORM_FIELD: return uniform_field(x, e->a, e->b, 0);
+    case BIND_GLOBAL_ID: case BIND_GROUP_ID: case BIND_LOCAL_ID: case BIND_LOCAL_INDEX:
+        return load(x, group_input(x, e->bind - BIND_GLOBAL_ID), e->ty);
+    case BIND_SHARED: case BIND_PAYLOAD: {
+        int ty;
+        uint32_t pointer = pointer_of(x, e, &ty);
+        return load(x, pointer, ty);
+    }
     default: { /* BIND_CONSTANT: its expression, written where it is used. */
         if (x->constant_active[e->a]) return unsupported(x, "a constant that refers to itself"), (Value){ 0 };
         x->constant_active[e->a] = true;
@@ -753,7 +1121,106 @@ static uint32_t image_of(X *x, const Expr *texture) {
     return RESULT(&x->code, OP_IMAGE, t, combined.id);
 }
 
+static Value atomic(X *x, const Expr *e) {
+    const Expr *dest = e->args[0], *base = base_name(dest);
+    int ty = dest->ty;
+    uint32_t pointer, scope = base->bind == BIND_SHARED ? SCOPE_WORKGROUP : SCOPE_DEVICE;
+    if (base->bind == BIND_IMAGE) {
+        Value at = evaluate(x, dest->y), sample = const_uint(x, 0);
+        uint32_t texel = pointer_to(x, SC_IMAGE, type_id(x, ty));
+        pointer = RESULT(&x->code, OP_IMAGE_TEXEL_POINTER, texel, x->image_vars[base->a], at.id, sample.id);
+    } else {
+        int unused;
+        pointer = pointer_of(x, dest, &unused);
+    }
+    Value first = evaluate(x, e->args[1]), relaxed = const_uint(x, 0), where = const_uint(x, scope);
+    uint32_t opcode = atomic_ops[e->a - B_ATOMIC_ADD][ty == T_UINT];
+    if (opcode != OP_ATOMIC_COMPARE_EXCHANGE) return VALUE(opcode, ty, pointer, where.id, relaxed.id, first.id);
+    /* `atomic_compare_exchange(dest, compare, value)`: the value, then what it is compared with. */
+    Value value = evaluate(x, e->args[2]);
+    return VALUE(opcode, ty, pointer, where.id, relaxed.id, relaxed.id, value.id, first.id);
+}
+
+static Value wave(X *x, const Expr *e) {
+    int which = (int)e->a;
+    needs(x, CAP_GROUP);
+    if (which == B_WAVE_LANE_COUNT || which == B_WAVE_LANE_INDEX) return load(x, group_input(x, which == B_WAVE_LANE_COUNT ? 4 : 5), T_UINT);
+    Value scope = const_uint(x, SCOPE_SUBGROUP);
+    if (which == B_WAVE_IS_FIRST_LANE) return VALUE(OP_GROUP_ELECT, T_BOOL, scope.id);
+    Value v = evaluate(x, e->args[0]);
+    switch (which) {
+    case B_WAVE_ANY:
+    case B_WAVE_ALL:
+        needs(x, CAP_VOTE);
+        return VALUE(which == B_WAVE_ANY ? OP_GROUP_ANY : OP_GROUP_ALL, T_BOOL, scope.id, v.id);
+    case B_WAVE_BALLOT:
+    case B_WAVE_COUNT_BITS:
+    case B_WAVE_PREFIX_COUNT_BITS: {
+        needs(x, CAP_BALLOT);
+        Value ballot = VALUE(OP_GROUP_BALLOT, T_UVEC4, scope.id, v.id);
+        if (which == B_WAVE_BALLOT) return ballot;
+        return VALUE(OP_GROUP_BALLOT_BIT_COUNT, T_UINT, scope.id, which == B_WAVE_COUNT_BITS ? GROUP_REDUCE : GROUP_EXCLUSIVE_SCAN, ballot.id);
+    }
+    case B_WAVE_READ_FIRST:
+        needs(x, CAP_BALLOT);
+        return VALUE(OP_GROUP_BROADCAST_FIRST, v.ty, scope.id, v.id);
+    case B_WAVE_READ_LANE: {
+        needs(x, CAP_SHUFFLE);
+        Value lane = evaluate(x, e->args[1]);
+        return VALUE(OP_GROUP_SHUFFLE, v.ty, scope.id, v.id, lane.id);
+    }
+    default: {
+        needs(x, CAP_ARITHMETIC);
+        uint32_t operation = which >= B_WAVE_PREFIX_SUM ? GROUP_EXCLUSIVE_SCAN : GROUP_REDUCE;
+        return VALUE(wave_ops[which - B_WAVE_SUM][kind_of(v.ty)], v.ty, scope.id, operation, v.id);
+    }
+    }
+}
+
+/* What a buffer, an image, a group, a mesh or a wave brings. */
+static Value new_builtin(X *x, const Expr *e) {
+    Expr *const *args = e->args;
+    int which = (int)e->a;
+    Value nothing = { 0, T_VOID, KNOWN_NONE, { 0 } };
+    if (builtin_atomic(which)) return atomic(x, e);
+    if (builtin_wave(which)) return wave(x, e);
+    if (builtin_barrier(which)) {
+        uint32_t k = (uint32_t)(which - B_GROUP_BARRIER);
+        Value execution = const_uint(x, SCOPE_WORKGROUP), memory = const_uint(x, barrier_scope[k]), semantics = const_uint(x, barrier_semantics[k]);
+        EMIT(&x->code, OP_CONTROL_BARRIER, execution.id, memory.id, semantics.id);
+        return nothing;
+    }
+    switch (which) {
+    case B_BUFFER_LENGTH: {
+        const Expr *arg = args[0];
+        uint32_t index = base_name(arg)->a, block = x->buffer_vars[index];
+        if (arg->kind == E_INDEX) {
+            Value table = evaluate(x, arg->y);
+            block = non_uniform(x, CHAIN(SC_STORAGE_BUFFER, x->buffer_blocks[index], block, table.id));
+        }
+        return VALUE(OP_ARRAY_LENGTH, T_UINT, block, 0);
+    }
+    case B_IMAGE_SIZE:
+        needs(x, CAP_IMAGE_QUERY);
+        return VALUE(OP_IMAGE_QUERY_SIZE, e->ty, image_loaded(x, args[0]->a));
+    case B_SET_MESH_OUTPUTS: {
+        Value vertices = evaluate(x, args[0]), primitives = evaluate(x, args[1]);
+        EMIT(&x->code, OP_SET_MESH_OUTPUTS, vertices.id, primitives.id);
+        return nothing;
+    }
+    default: { /* B_DISPATCH_MESH, which ends the task stage */
+        Value groups[3];
+        for (int i = 0; i < 3; i++) groups[i] = evaluate(x, args[i]);
+        if (x->payload_var) EMIT(&x->code, OP_EMIT_MESH_TASKS, groups[0].id, groups[1].id, groups[2].id, x->payload_var);
+        else EMIT(&x->code, OP_EMIT_MESH_TASKS, groups[0].id, groups[1].id, groups[2].id);
+        x->terminated = true;
+        return nothing;
+    }
+    }
+}
+
 static Value builtin_call(X *x, const Expr *e) {
+    if (e->a >= B_FIRST_NEW) return new_builtin(x, e);
     const Builtin *row = &builtins[e->a];
     Expr *const *args = e->args;
     if (row->lower == L_RECIPE && row->spirv != B_MOD && row->spirv != B_DOT) {
@@ -787,7 +1254,7 @@ static Value builtin_call(X *x, const Expr *e) {
             return VALUE(OP_IMAGE_FETCH, T_VEC4, img, at.id, 0x2, level.id);
         }
         default: { /* B_TEXTURE_SIZE */
-            x->image_query = true;
+            needs(x, CAP_IMAGE_QUERY);
             uint32_t img = image_of(x, args[0]);
             Value level = evaluate(x, args[1]);
             return VALUE(OP_IMAGE_QUERY_SIZE_LOD, e->ty, img, level.id);
@@ -835,13 +1302,18 @@ static Value evaluate(X *x, const Expr *e) {
     case E_BOOL: return const_bool(x, e->value);
     case E_NAME: return name_value(x, e);
     case E_FIELD: {
+        if (e->x->ty == T_STRUCT) {
+            int ty;
+            uint32_t pointer = pointer_of(x, e, &ty);
+            return load(x, pointer, ty);
+        }
         Value base = evaluate(x, e->x);
         uint32_t picked[4];
         for (uint32_t i = 0; i < e->text.n && i < 4; i++) picked[i] = swizzle_index(e->text.p[i]);
         return pick(x, base, picked, e->text.n);
     }
     case E_INDEX: {
-        if (e->x->kind != E_NAME || e->x->bind != BIND_UNIFORM_FIELD) return unsupported(x, "an element of what is not an array"), (Value){ 0 };
+        if (e->x->kind != E_NAME || e->x->bind != BIND_UNIFORM_FIELD) return element_value(x, e);
         Value which = evaluate(x, e->y);
         return uniform_field(x, e->x->a, e->x->b, &which);
     }
@@ -925,10 +1397,26 @@ static void declare(X *x, const Declare *d) {
     push_local(x, d->name, variable, d->ty, x->depth);
 }
 
-/* Where a write goes: a variable, and which of its components. */
-typedef struct Place { uint32_t variable, count, components[4]; int ty; } Place;
+/* Where a write goes: a variable, or a texel of an image; and which of its
+   components. */
+typedef struct Place { uint32_t variable, count, components[4]; int ty; bool image; uint32_t image_index; Value at; } Place;
 
 static bool place(X *x, const Expr *e, Place *out) {
+    const Expr *base = e->kind == E_INDEX ? e->x : 0;
+    if (base && base->kind == E_NAME && base->bind == BIND_IMAGE) {
+        out->image = true;
+        out->image_index = base->a;
+        out->at = evaluate(x, e->y);
+        out->ty = formats[x->p->images[base->a].format].value;
+        out->count = 0;
+        return true;
+    }
+    if ((e->kind == E_FIELD && e->x->ty == T_STRUCT) || e->kind == E_INDEX || (e->kind == E_NAME && (e->bind == BIND_SHARED || e->bind == BIND_PAYLOAD))) {
+        out->variable = pointer_of(x, e, &out->ty);
+        out->count = 0;
+        if (!out->variable) return unsupported(x, "a write to something that cannot be written"), false;
+        return true;
+    }
     if (e->kind == E_FIELD) {
         if (!place(x, e->x, out)) return false;
         uint32_t picked[4], n = e->text.n;
@@ -961,16 +1449,26 @@ static bool place(X *x, const Expr *e, Place *out) {
     }
 }
 
+static Value read_place(X *x, const Place *to) {
+    return to->image ? image_read(x, to->image_index, to->at) : load(x, to->variable, to->ty);
+}
+
+static void write_place(X *x, const Place *to, uint32_t id) {
+    if (to->image) image_write(x, to->image_index, to->at, (Value){ id, (uint8_t)to->ty, KNOWN_NONE, { 0 } });
+    else EMIT(&x->code, OP_STORE, to->variable, id);
+}
+
 static void assignment(X *x, const Assign *a) {
     Value value = evaluate(x, a->value);
     Place to;
+    memset(&to, 0, sizeof to);
     if (x->reason || !place(x, a->target, &to)) return;
     if (to.count == 0) {
-        if (a->op != A_SET) value = arithmetic(x, a->op - 1, load(x, to.variable, to.ty), value);
-        EMIT(&x->code, OP_STORE, to.variable, value.id);
+        if (a->op != A_SET) value = arithmetic(x, a->op - 1, read_place(x, &to), value);
+        write_place(x, &to, value.id);
         return;
     }
-    Value whole = load(x, to.variable, to.ty);
+    Value whole = read_place(x, &to);
     if (a->op != A_SET) value = arithmetic(x, a->op - 1, pick(x, whole, to.components, to.count), value);
     /* One component is an insert; several, a shuffle of the old vector and
        the new one, whose lanes come after the old one's. */
@@ -982,7 +1480,7 @@ static void assignment(X *x, const Assign *a) {
         for (uint32_t lane = 0; lane < to.count; lane++) words[2 + to.components[lane]] = width + lane;
         updated = emit_result(x, &x->code, OP_VECTOR_SHUFFLE, whole_type, words, 2 + width);
     }
-    EMIT(&x->code, OP_STORE, to.variable, updated);
+    write_place(x, &to, updated);
 }
 
 static void conditional(X *x, const Stmt *s) {
@@ -1130,8 +1628,8 @@ static uint32_t emit_main(X *x, const Body *body) {
 
 #define CLEAR(p, n) memset((p), 0, (size_t)(n) * sizeof *(p))
 
-const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, uint32_t uniform_set, uint32_t texture_set,
-                           bool names, size_t *count, const char **reason) {
+const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, SpirvSets sets, bool names, size_t *count,
+                           const char **reason) {
     X *x = *state;
     Arena *a = c->scratch;
     if (!x) {
@@ -1144,6 +1642,7 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, u
         x->table = arena_alloc(a, size * sizeof(Slot));
         x->mask = size - 1;
         uint32_t words = p->nattributes + p->nvaryings + p->nblocks + p->ntextures + p->nfunctions * 2 + p->nprivates;
+        words += p->nbuffers * 3 + p->nimages + p->nshared;
         uint32_t *all = arena_alloc(a, (words + 1) * 4);
         x->function_state = arena_alloc(a, p->nfunctions + 2 * p->nconstants + 1);
         if (!x->table || !all || !x->function_state) return 0;
@@ -1152,17 +1651,22 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, u
         x->block_vars = all, all += p->nblocks;
         x->texture_vars = all, all += p->ntextures;
         x->function_ids = all, all += p->nfunctions;
-        x->private_vars = all;
+        x->private_vars = all, all += p->nprivates;
+        x->buffer_vars = all, all += p->nbuffers;
+        x->buffer_elements = all, all += p->nbuffers;
+        x->buffer_blocks = all, all += p->nbuffers;
+        x->image_vars = all, all += p->nimages;
+        x->shared_vars = all;
         x->constant_active = (bool *)x->function_state + p->nfunctions;
         x->constant_seen = x->constant_active + p->nconstants;
         *state = x;
     }
     x->p = p;
     x->stage = stage;
-    x->uniform_set = uniform_set;
-    x->texture_set = texture_set;
+    x->sets = sets;
     x->names = names;
-    x->image_query = false;
+    x->modern = p->uses != 0;
+    x->caps = 0;
     x->reason = 0;
     x->next_id = 1;
     x->std450 = 0;
@@ -1176,8 +1680,11 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, u
     CLEAR(x->function_state, p->nfunctions + 2 * p->nconstants);
     x->position_var = x->target_var = x->vertex_index_var = x->instance_index_var = 0;
     x->frag_coord_var = x->front_facing_var = x->frag_depth_var = 0;
+    x->payload_var = x->indices_var = x->cull_var = 0;
+    CLEAR(x->group_vars, GROUP_INPUTS);
+    if (stage == WHERE_TASK || stage == WHERE_MESH) needs(x, CAP_MESH);
 
-    const Body *body = stage == WHERE_VERTEX ? &p->vertex.body : &p->fragment.body;
+    const Body *body = &p->stages[stage].body;
     declare_interface(x);
     declare_resources(x);
     /* Only what the stage reaches is written. */
@@ -1191,18 +1698,34 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, u
 
     /* The entry point, and what the fragment stage says of itself. */
     put_word(x, &x->entry_points, (3 + 2 + x->interface.n) << 16 | OP_ENTRY_POINT);
-    put_word(x, &x->entry_points, stage == WHERE_VERTEX ? 0 : 4);
+    put_word(x, &x->entry_points, execution_model[stage]);
     put_word(x, &x->entry_points, main_id);
     put_string(x, &x->entry_points, "main", 4);
     put_words(x, &x->entry_points, x->interface.items, x->interface.n);
     if (stage == WHERE_FRAGMENT) {
-        EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, 7);
-        if (x->frag_depth_var) EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, 12);
+        EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, MODE_ORIGIN_UPPER_LEFT);
+        if (x->frag_depth_var) EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, MODE_DEPTH_REPLACING);
+    }
+    if (stage_has_group(stage)) {
+        const Stage *st = &p->stages[stage];
+        EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, MODE_LOCAL_SIZE, st->threads[0], st->threads[1], st->threads[2]);
+        if (stage == WHERE_MESH) {
+            EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, MODE_OUTPUT_VERTICES, st->vertices);
+            EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, MODE_OUTPUT_PRIMITIVES, st->primitives);
+            EMIT(&x->execution_modes, OP_EXECUTION_MODE, main_id, st->topology == TOPOLOGY_LINES ? MODE_OUTPUT_LINES : MODE_OUTPUT_TRIANGLES);
+        }
     }
     if (names) name_of(x, main_id, S("main"));
 
     EMIT(&x->head, OP_CAPABILITY, 1);
-    if (x->image_query) EMIT(&x->head, OP_CAPABILITY, 50);
+    for (int i = 0; i < CAP_COUNT; i++)
+        if (x->caps & (1u << i)) EMIT(&x->head, OP_CAPABILITY, capability_number[i]);
+    if (x->caps & (1u << CAP_MESH)) {
+        static const char extension[] = "SPV_EXT_mesh_shader";
+        uint32_t length = sizeof extension - 1;
+        put_word(x, &x->head, (1 + length / 4 + 1) << 16 | OP_EXTENSION);
+        put_string(x, &x->head, extension, length);
+    }
     if (x->std450) {
         put_word(x, &x->head, (2 + 4) << 16 | OP_EXT_INST_IMPORT);
         put_word(x, &x->head, x->std450);
@@ -1217,7 +1740,7 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, u
     uint32_t *out = arena_alloc(c->keep, total * 4);
     if (!out) return 0;
     out[0] = 0x07230203u;
-    out[1] = 0x00010000u;
+    out[1] = x->modern ? VERSION_1_5 : VERSION_1_0;
     out[2] = 0;
     out[3] = x->next_id;
     out[4] = 0;

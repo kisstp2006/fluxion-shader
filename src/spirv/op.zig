@@ -19,6 +19,9 @@ pub const magic: u32 = 0x07230203;
 /// SPIR-V 1.0, which is what Vulkan 1.0 takes and what every later Vulkan
 /// still accepts.
 pub const version_1_0: u32 = 0x0001_0000;
+/// SPIR-V 1.5, Vulkan 1.2's: what a module with anything newer than a
+/// vertex and a fragment stage is.
+pub const version_1_5: u32 = 0x0001_0500;
 
 /// What the opcodes are, by their number in the specification.
 pub const Op = enum(u16) {
@@ -43,6 +46,7 @@ pub const Op = enum(u16) {
     type_image = 25,
     type_sampled_image = 27,
     type_array = 28,
+    type_runtime_array = 29,
     type_struct = 30,
     type_pointer = 32,
     type_function = 33,
@@ -55,9 +59,11 @@ pub const Op = enum(u16) {
     function_end = 56,
     function_call = 57,
     variable = 59,
+    image_texel_pointer = 60,
     load = 61,
     store = 62,
     access_chain = 65,
+    array_length = 68,
     decorate = 71,
     member_decorate = 72,
     vector_shuffle = 79,
@@ -70,8 +76,11 @@ pub const Op = enum(u16) {
     image_sample_explicit_lod = 88,
     image_sample_dref_explicit_lod = 90,
     image_fetch = 95,
+    image_read = 98,
+    image_write = 99,
     image = 100,
     image_query_size_lod = 103,
+    image_query_size = 104,
     convert_f_to_u = 109,
     convert_f_to_s = 110,
     convert_s_to_f = 111,
@@ -127,6 +136,17 @@ pub const Op = enum(u16) {
     not = 200,
     dpdx = 207,
     dpdy = 208,
+    control_barrier = 224,
+    atomic_exchange = 229,
+    atomic_compare_exchange = 230,
+    atomic_i_add = 234,
+    atomic_s_min = 236,
+    atomic_u_min = 237,
+    atomic_s_max = 238,
+    atomic_u_max = 239,
+    atomic_and = 240,
+    atomic_or = 241,
+    atomic_xor = 242,
     loop_merge = 246,
     selection_merge = 247,
     label = 248,
@@ -136,6 +156,28 @@ pub const Op = enum(u16) {
     @"return" = 253,
     return_value = 254,
     @"unreachable" = 255,
+    group_non_uniform_elect = 333,
+    group_non_uniform_all = 334,
+    group_non_uniform_any = 335,
+    group_non_uniform_broadcast_first = 338,
+    group_non_uniform_ballot = 339,
+    group_non_uniform_ballot_bit_count = 342,
+    group_non_uniform_shuffle = 345,
+    group_non_uniform_i_add = 349,
+    group_non_uniform_f_add = 350,
+    group_non_uniform_i_mul = 351,
+    group_non_uniform_f_mul = 352,
+    group_non_uniform_s_min = 353,
+    group_non_uniform_u_min = 354,
+    group_non_uniform_f_min = 355,
+    group_non_uniform_s_max = 356,
+    group_non_uniform_u_max = 357,
+    group_non_uniform_f_max = 358,
+    group_non_uniform_bitwise_and = 359,
+    group_non_uniform_bitwise_or = 360,
+    group_non_uniform_bitwise_xor = 361,
+    emit_mesh_tasks = 5294,
+    set_mesh_outputs = 5295,
 };
 
 /// The instructions of the `GLSL.std.450` extended set, by their number in
@@ -296,6 +338,7 @@ pub fn info(op: Op) Info {
         .type_image => .{ .has_result = t, .operands = &.{ .id, .lit, .lit, .lit, .lit, .lit, .lit } },
         .type_sampled_image => .{ .has_result = t, .operands = &.{.id} },
         .type_array => .{ .has_result = t, .operands = &.{ .id, .id } },
+        .type_runtime_array => .{ .has_result = t, .operands = &.{.id} },
         .type_struct => .{ .has_result = t, .operands = &.{.ids} },
         .type_pointer => .{ .has_result = t, .operands = &.{ .lit, .id } },
         .type_function => .{ .has_result = t, .operands = &.{ .id, .ids } },
@@ -313,6 +356,8 @@ pub fn info(op: Op) Info {
         .load => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .lits } },
         .store => .{ .operands = &.{ .id, .id, .lits } },
         .access_chain => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .ids } },
+        .image_texel_pointer => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .id } },
+        .array_length => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .lit } },
 
         .decorate => .{ .operands = &.{ .id, .lit, .lits } },
         .member_decorate => .{ .operands = &.{ .id, .lit, .lit, .lits } },
@@ -330,6 +375,32 @@ pub fn info(op: Op) Info {
         .image_fetch => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .lits } },
         .image => .{ .has_type = t, .has_result = t, .operands = &.{.id} },
         .image_query_size_lod => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id } },
+        .image_query_size => .{ .has_type = t, .has_result = t, .operands = &.{.id} },
+        .image_read => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .lits } },
+        .image_write => .{ .operands = &.{ .id, .id, .id, .lits } },
+
+        .control_barrier => .{ .operands = &.{ .id, .id, .id } },
+        .atomic_exchange, .atomic_i_add, .atomic_s_min, .atomic_u_min, .atomic_s_max, .atomic_u_max, .atomic_and, .atomic_or, .atomic_xor => .{
+            .has_type = t,
+            .has_result = t,
+            .operands = &.{ .id, .id, .id, .id },
+        },
+        .atomic_compare_exchange => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .id, .id, .id, .id } },
+
+        .group_non_uniform_elect => .{ .has_type = t, .has_result = t, .operands = &.{.id} },
+        .group_non_uniform_all, .group_non_uniform_any, .group_non_uniform_broadcast_first, .group_non_uniform_ballot => .{
+            .has_type = t,
+            .has_result = t,
+            .operands = &.{ .id, .id },
+        },
+        .group_non_uniform_shuffle => .{ .has_type = t, .has_result = t, .operands = &.{ .id, .id, .id } },
+        .group_non_uniform_ballot_bit_count, .group_non_uniform_i_add, .group_non_uniform_f_add, .group_non_uniform_i_mul, .group_non_uniform_f_mul, .group_non_uniform_s_min, .group_non_uniform_u_min, .group_non_uniform_f_min, .group_non_uniform_s_max, .group_non_uniform_u_max, .group_non_uniform_f_max, .group_non_uniform_bitwise_and, .group_non_uniform_bitwise_or, .group_non_uniform_bitwise_xor => .{
+            .has_type = t,
+            .has_result = t,
+            .operands = &.{ .id, .lit, .id },
+        },
+        .emit_mesh_tasks => .{ .operands = &.{ .id, .id, .id, .ids } },
+        .set_mesh_outputs => .{ .operands = &.{ .id, .id } },
 
         .convert_f_to_s, .convert_s_to_f, .convert_f_to_u, .convert_u_to_f, .bitcast, .not, .s_negate, .f_negate, .logical_not, .dpdx, .dpdy => .{
             .has_type = t,
@@ -381,7 +452,7 @@ pub fn section(op: Op) Section {
         .execution_mode => .execution_modes,
         .source, .name, .member_name => .debug,
         .decorate, .member_decorate => .annotations,
-        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampled_image, .type_array, .type_struct, .type_pointer, .type_function, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
+        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampled_image, .type_array, .type_runtime_array, .type_struct, .type_pointer, .type_function, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
         else => .functions,
     };
 }

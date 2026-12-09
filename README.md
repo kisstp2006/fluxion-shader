@@ -13,8 +13,9 @@ stage:
 | `check.c` | What the tree means: every name resolved, every expression typed, every call matched. Reports as many mistakes as it finds, not just the first. |
 | `common.c` | Memory, the types, and the functions the language brings with it, as one table: name, arity, typing, and how each target spells or lowers it. Where a complaint goes, with the line under it and a caret at the column. |
 | `text.c`, `glsl.c` | The tree as GLSL 3.30 core, and as GLSL ES 3.00 for WebGL 2. |
-| `hlsl.c` | The tree as HLSL for shader model 5.0. |
-| `spirv.c` | The tree as SPIR-V 1.0 for Vulkan 1.0: one module per stage, as words. |
+| `hlsl.c` | The tree as HLSL, for shader model 5.0 and for 6.6. |
+| `spirv.c` | The tree as SPIR-V, one module per stage, as words: 1.0 for Vulkan 1.0, and 1.5 for a shader with anything newer than a vertex and a fragment stage. |
+| `dxil.c` | HLSL 6.6 handed to Microsoft's DirectX Shader Compiler, loaded at run time on Windows, and the signed DXIL it gives back. |
 | `api.c` | `fx_shader_compile` and the rest of `Code/ShaderCompiler/fluxion_shader.h`. |
 
 The Zig module, `src/`, is that core behind the API it has always had:
@@ -86,7 +87,8 @@ language the author actually wrote — not something a driver says later about
 text nobody typed.
 
 **One tree, as many backs as there are rows.** The same checked tree is
-written out as GLSL, as GLSL ES, as HLSL and as SPIR-V, and the types on it
+written out as GLSL, as GLSL ES, as HLSL and as SPIR-V (and, through DXC, as
+DXIL), and the types on it
 are what decide the difference: `a * b` on two floats is `*` in every one of
 them, and on a matrix and a vector it is `*` in GLSL, `mul` in HLSL and
 `OpMatrixTimesVector` in SPIR-V. Nothing is textually substituted. The two
@@ -107,9 +109,9 @@ lists a `PipelineDesc` wants, in slot order, so the pipeline is described out
 of the shader rather than beside it. The SPIR-V descriptors are a function of
 the same slots, and nothing else.
 
-**What the targets do not agree on is left out.** No structs, no arrays
-outside a uniform block, no integer vectors, no matrix literals, no
-`frag_coord`. Each of those is a
+**What the targets do not agree on is left out.** No struct but a buffer's
+element, no arrays outside a uniform block, shared memory and the payload, no
+matrix literals, no `frag_coord`. Each of those is a
 place where the languages differ in a way this library cannot hide, and a
 library that emitted all of them from one description would be promising
 something it could not keep. [What is not here](#what-is-not-here) names each
@@ -176,7 +178,7 @@ the crossing taken out, and the stage boundaries made explicit.
 | `private vec4 coat;` | A value of one stage's run, one pixel's or one vertex's, that its functions read and write: `coat` in GLSL, `static` in HLSL, the `Private` storage class in SPIR-V. What it holds before it is written is not said. |
 | `const float pi = 3.14159;` | A compile-time constant. |
 | `vec2 scale(vec2 v, float s) { … }` | A function. |
-| `vertex { … }` / `fragment { … }` | The two stages. One of each, and both are required. |
+| `vertex { … }` / `fragment { … }` | The two stages of a draw. One of each, and both are required - unless the shader is a compute one, or draws with a mesh stage: see [compute, task and mesh stages](#compute-task-and-mesh-stages). |
 
 ### Types
 
@@ -227,6 +229,69 @@ to `discard` what it leaves out, and `Module.depth_only` says it was made so.
 fields and textures, and nothing else. That is not tidiness: every function is
 emitted into both the vertex and the fragment source, and one that read an
 attribute could not be.
+
+### Compute, task and mesh stages
+
+A shader is a vertex and a fragment stage; or a compute stage alone; or a
+mesh stage, with a task stage before it if it wants one, and a fragment stage.
+Each of the three new ones says how many threads a group is, and a mesh stage
+says what it draws and the most of each it writes:
+
+```
+struct Particle { vec4 place; vec4 velocity; float age; uint seed; }
+
+buffer Particle particles : 0;
+readonly buffer vec4 forces : 0;
+
+compute(64) {
+    uint i = global_id.x;
+    if (i < buffer_length(particles)) {
+        particles[i].velocity += forces[0];
+        particles[i].place += particles[i].velocity;
+    }
+}
+```
+
+| Written | Means |
+| --- | --- |
+| `compute(64) { … }`, `compute(16, 16)`, `compute(4, 4, 4)` | A compute stage, its group that many threads across, down and deep: at most 1024 threads, and 64 deep. |
+| `task(32) { …; dispatch_mesh(x, y, z); }` | A task stage - Direct3D's amplification stage - of at most 128 threads. It ends by handing its work, and the payload, to the mesh stage, once. |
+| `mesh(32) triangles(64, 124) { … }`, `mesh(16) lines(16, 8)` | A mesh stage of at most 128 threads, writing at most that many vertices and triangles or lines (256 of each at most). It says how many it wrote, `set_mesh_outputs(vertices, primitives);`, before it writes any. |
+| `struct Particle { vec4 place; float age; }` | What a buffer holds: fields of one value each, laid out under `std430`. |
+| `buffer Particle particles : 0;` | A buffer the stages read and write, at slot 0: `particles[i]`, `particles[i].age`. |
+| `readonly buffer vec4 forces : 0;` | A buffer the stages only read. Its slots are the textures': a texture and a readonly buffer cannot share one. |
+| `image2d rgba16f shaded : 0;` | A picture the stages write: `shaded[ivec2(at)]` is a texel, read and written whole. `image3d`, `image2d_array` (at an `ivec3`) and fifteen formats, `rgba32f` to `r32i`. Its slots are writable buffers'. |
+| `shared uint bins[256];` | Memory the threads of a group share: at most 32 KiB, 28 KiB beside a mesh stage. |
+| `payload uint chosen[32];` | What the task stage writes and the mesh stage reads: at most 16 KiB. |
+| `texture2d pictures[] : 0;`, `readonly buffer Material materials[] : 1;` | A table - bindless - of textures or of buffers, table 0 and table 1: `sample(pictures[i], uv)`, `materials[i][j]`. One is chosen by an index any thread may have. |
+| `global_id`, `group_id`, `local_id`, `local_index` | Where the thread is: in the dispatch, its group in the dispatch, and in its group (`uvec3`), and that as one number (`uint`). |
+| `position[i]`, `tint[i]`, `indices[i]`, `cull_primitive[i]` | What a mesh stage writes, a vertex or a primitive at a time: the position and the varyings, each primitive's `uvec3` (`uvec2` for lines), and whether to drop it. |
+
+A vertex stage reads buffers too, by `vertex_index`, which is a draw that
+pulls its own vertices; and a fragment stage reads buffers, tables and wave
+operations. What a group shares - shared memory, barriers, a thread's place -
+is refused in a stage that has no group, and a slope from the neighbouring
+pixels (`sample`, `ddx`) in a stage that has none, whether the stage says it
+or a function it calls does.
+
+The functions that go with them:
+
+| This language | HLSL 6.6 | SPIR-V 1.5 |
+| --- | --- | --- |
+| `buffer_length(b)` | `b.GetDimensions(count, stride)` | `OpArrayLength` |
+| `image_size(image)` | `image.GetDimensions(w, h)` | `OpImageQuerySize` |
+| `atomic_add`, `_min`, `_max`, `_and`, `_or`, `_xor`, `_exchange` (`dest`, `value`) | `InterlockedAdd(dest, value, original)` and its kin | `OpAtomicIAdd` and its kin, `Workgroup` scope on shared memory and `Device` on a buffer or an image |
+| `atomic_compare_exchange(dest, compare, value)` | `InterlockedCompareExchange`, or `InterlockedCompareStore` when what was there is not used | `OpAtomicCompareExchange` |
+| `group_barrier()`, `device_barrier()`, `all_barrier()` | `GroupMemoryBarrierWithGroupSync` and the other two | `OpControlBarrier` with the matching memory semantics |
+| `wave_lane_count()`, `wave_lane_index()`, `wave_is_first_lane()` | `WaveGetLaneCount` and the other two | `SubgroupSize`, `SubgroupLocalInvocationId`, `OpGroupNonUniformElect` |
+| `wave_any`, `wave_all`, `wave_ballot`, `wave_count_bits`, `wave_prefix_count_bits` | `WaveActiveAnyTrue` and the rest | `OpGroupNonUniformAny`, `All`, `Ballot`, `BallotBitCount` |
+| `wave_read_first`, `wave_read_lane`, `wave_sum`, `wave_product`, `wave_min`, `wave_max`, `wave_and`, `wave_or`, `wave_xor`, `wave_prefix_sum`, `wave_prefix_product` | `WaveReadLaneFirst` and the rest | `OpGroupNonUniformBroadcastFirst` and the rest |
+| `set_mesh_outputs(v, p)`, `dispatch_mesh(x, y, z)` | `SetMeshOutputCounts`, `DispatchMesh` with the payload | `OpSetMeshOutputsEXT`, `OpEmitMeshTasksEXT` |
+
+An atomic is a statement of its own, or the whole value of a declaration or
+of an `=`, because HLSL hands back what was there through an argument; and it
+works on a writable buffer's element, shared memory, or a texel of an `r32ui`
+or `r32i` image.
 
 ### The functions it brings
 
@@ -308,23 +373,57 @@ const bytes = spv.vertexBytes();                   // []align(4) const u8, for v
 | `glsl_330` | `glsl` | text | GLSL 3.30 core, for desktop OpenGL. `module.glsl`. |
 | `glsl_es_300` | `glsl` | text | GLSL ES 3.00, for WebGL 2. `module.glsl_es`. |
 | `hlsl_50` | `hlsl` | text | HLSL for shader model 5.0, for Direct3D 11 - and the text the Direct3D 12 toolchain compiles. `module.hlsl`. |
-| `spirv_vulkan` | `spirv` | words | SPIR-V 1.0 for Vulkan 1.0. `module.spirv`. |
+| `spirv_vulkan` | `spirv` | words | SPIR-V 1.0 for Vulkan 1.0, and 1.5 for Vulkan 1.2 when the shader has anything newer. `module.spirv`. |
+| `hlsl_66` | `hlsl` | text | HLSL for shader model 6.6, for Direct3D 12: every stage and every resource. |
+| `dxil` | `hlsl` | bytes | The same HLSL 6.6 compiled and signed by DXC, a container per stage; on Windows. |
 
 `module.glsl`, `module.glsl_es`, `module.hlsl` and `module.spirv` are four of
 the rows of `module.output`, kept as fields because every caller wants them.
-`target.Set.every` is all of them and the default; `text_targets` is the
-three text ones. A target that was not asked for leaves its field empty and
-its output `.none`.
+`target.Set.every` is those four and the default; `text_targets` is the
+three text ones; `modern` is `spirv_vulkan` and `hlsl_66`, the two that say
+everything. A target that was not asked for leaves its field empty and its
+output `.none`; each output has a slice for every stage, empty for one the
+shader has not, and `output(.dxil).bytes` is DXIL's.
+
+**A target that cannot say a shader says so, and nothing is written.** GLSL
+3.30 and GLSL ES 3.00 say none of the new stages or resources. HLSL 5.0 says a
+compute stage with buffers, images, shared memory, atomics and barriers -
+Direct3D 11's compute - and no task or mesh stage, wave operation or table,
+nor a buffer outside a compute stage. The message names the first thing it
+cannot say, and which targets can:
+
+```
+1:1: the glsl_330 target cannot say a compute stage; hlsl_66, dxil and spirv_vulkan can
+```
+
+### DXIL, and what a game ships
+
+`dxil` is not an emitter of this library's: it is the HLSL 6.6 handed to
+Microsoft's DirectX Shader Compiler, `dxcompiler.dll`, in the same process,
+compiled `-O3` under HLSL 2021 with the debug information and the reflection
+stripped, and signed by `dxil.dll`, its validator - so a container that comes
+back was validated, and what DXC says is wrong comes back as the message. The
+two DLLs come from DXC's own release on GitHub (`dxc_2026_11_26.zip`, version
+1.10.2611), a lazy dependency of this package that `zig build native` installs
+beside the library, with their licences in `zig-out/licenses/dxc`;
+`-Ddxc=false` leaves them out. `Options.dxc_directory` says where they are;
+without it, beside the library, then wherever Windows looks.
+
+None of this is for a shipped game. The compiler runs when the game is
+built: the cache keeps each stage's DXIL and SPIR-V, and the game hands those
+bytes to Direct3D 12 and to Vulkan as they are, with no compiler, DXC or
+otherwise, in what it ships.
 The reflection - `attributes`, `blocks`, `textures` - is the same whichever
 targets ran.
 
 ### From C, from C#, and from C3
 
 `Code/ShaderCompiler/fluxion_shader.h` is the whole API: `fx_shader_compile`
-takes the source, an `fx_shader_options` (the target bits, the two SPIR-V
-sets, names, depth only) and an allocator, and gives a module - every target
-asked for, the reflection, the log and the problems as data - that one
-`fx_shader_free` gives back. Every Zig, C# and C3 call is this one, so they
+takes the source, an `fx_shader_options` (the target bits, the SPIR-V sets,
+names, depth only, and where DXC is) and an allocator, and gives a module -
+every target asked for, each stage of each, the reflection, the log and the
+problems as data - that one `fx_shader_free` gives back. `FX_SHADER_ABI_VERSION`
+is 2. Every Zig, C# and C3 call is this one, so they
 all write the same bytes for the same source.
 
 ```c
@@ -340,7 +439,8 @@ fx_shader_free(m);
 `libfluxion_shader.so`, `.dylib`) and a static one
 (`fluxion_shader_static`), with the header. The static one is built without
 a C library - it needs only `memcpy`, `memset` and `memcmp` from the program
-it is linked into - and optimised whatever the program is built as. The C#
+it is linked into, and on Windows `kernel32`, to load DXC - and optimised
+whatever the program is built as. The C#
 binding, `Code/ShaderCompiler/Managed` (`Fluxion.ShaderCompiler`), loads the
 shared one and copies a module out into records:
 
@@ -368,7 +468,18 @@ One module per stage, from the same checked tree the text targets read.
 **The environment is Vulkan 1.0.** SPIR-V 1.0, capability `Shader`,
 addressing `Logical`, memory model `GLSL450`, one entry point named `main`,
 execution model `Vertex` or `Fragment`, and `OriginUpperLeft` on a fragment
-stage. Nothing that needs a later version, and no extension. The words are in
+stage. Nothing that needs a later version, and no extension.
+
+**A shader with anything newer is SPIR-V 1.5, for Vulkan 1.2.** A compute,
+task or mesh stage, a buffer, an image, shared memory, an atomic, a barrier,
+a wave operation or a table: the module says 1.5, its entry point lists every
+global it uses, and it declares only the capabilities it needs -
+`StorageImageExtendedFormats`, the `GroupNonUniform` ones,
+`RuntimeDescriptorArray` and the non-uniform indexing ones, and
+`MeshShadingEXT` with `SPV_EXT_mesh_shader` for a
+task or a mesh stage, whose execution models are `TaskEXT` and `MeshEXT`. A
+shader of a vertex and a fragment stage with none of it is the 1.0 module it
+always was, byte for byte. The words are in
 memory as `u32`s, which on every machine this runs on is little-endian and
 four-aligned, so `words.vertexBytes()` goes straight to
 `vkCreateShaderModule`.
@@ -408,6 +519,16 @@ is the projection's job, or a negative-height viewport's.
 | `texture2d_shadow shadows : n;` | 1 | `n` | the same over a 2D depth image |
 | `texture3d fog : n;` | 1 | `n` | the same over a 3D float image |
 | `texture2d_array maps : n;` | 1 | `n` | the same over a 2D float image, arrayed |
+| `readonly buffer T b : n;` | 1 | `n` | `StorageBuffer`, a runtime array in a `Block` struct, `NonWritable` |
+| `buffer T b : n;` | 2 | `n` | `StorageBuffer`, the same and writable |
+| `image2d f picture : n;` | 2 | `n` | `UniformConstant`, a storage image of that format |
+| `texture2d pictures[] : n;`, `readonly buffer T b[] : n;` | 3 + `n` | 0 | a runtime array of the texture or the buffer, each index `NonUniform` |
+
+The HLSL says the same thing with registers: a block is `b<slot>`, a texture
+and its sampler `t<slot>` and `s<slot>`, a readonly buffer `t<slot>`, a
+writable buffer and an image `u<slot>`, all in space 0; and table `n` is
+register 0 of space `3 + n`. The writable set and the first table's are
+`BindingLayout.storage_set` (2) and `bindless_set` (3).
 
 That matches the RHI, which has two slot spaces (`setUniformBuffer(slot)` and
 `setTexture(slot)`), needs no magic base numbers, and keeps the binding of a
@@ -446,20 +567,20 @@ function and member, and is off by default.
 ## What is not here
 
 Each of these is left out for the same reason, and each would come back the
-moment there is one answer rather than several. **The language does not grow in
-this step**; the ones that are next are marked.
+moment there is one answer rather than several. The ones that are next are
+marked.
 
 | Missing | Because |
 | --- | --- |
-| Structs, and arrays outside a block (next) | A struct is rounded to sixteen in `std140` and not in a constant buffer; an array in a function is another kind of local in four targets. An array in a uniform block is here: see [the block layout](#the-block-layout). |
+| Structs outside a buffer, and arrays in a function (next) | A struct is rounded to sixteen in `std140` and not in a constant buffer; an array in a function is another kind of local in four targets. A struct as a buffer's element is here, laid out under `std430` with the gaps HLSL leaves filled, and so is an array in a uniform block, in shared memory and in the payload. |
 | Integer vectors (next) | Nothing needs them yet, and every one is another set of conversion rules to get right in four targets. |
 | Cube samplers (next) | `texture2d`, `texture2d_shadow`, `texture3d` and `texture2d_array` are the image types; each other is another `OpTypeImage` and another method in HLSL. |
-| A compute stage (next) | The RHI has no compute pass yet either. When it does. |
 | `frag_coord` (next) | Its origin is the bottom left in OpenGL and the top left everywhere else, and correcting it needs the viewport height, which a shader cannot invent. |
 | Matrix literals | `mat4(a, b, c, d)` builds from columns in GLSL and from rows in HLSL, and `mat4(x)` is a diagonal in one and a splat in the other. Matrices arrive in a uniform block, where they agree. |
 | `==` on vectors | GLSL returns one `bool` and HLSL returns a vector of them. Compare the components you mean. |
 | `%` on floats | `mod` is the one for those. `%` is whole numbers. |
-| DXBC and DXIL as targets | They are one more emitter, beside `hlsl.c`, when someone writes it. Until then the HLSL is what `d3dcompiler` and `dxc` take. |
+| DXBC as a target | Direct3D 11 compiles the HLSL 5.0 with `d3dcompiler`, and there is no second compiler to call into for it. DXIL is here, through DXC. |
+| A `vec3` in a buffer | Its elements are sixteen bytes apart in SPIR-V's `std430` and twelve in HLSL's structured buffer. A `vec4`, or a struct, says the same thing everywhere. |
 
 ## What comes out
 
@@ -474,7 +595,14 @@ module.output(.spirv_vulkan).words.vertex   // Vulkan, when asked for
 
 module.attributes      // name, type, location
 module.blocks          // name, slot, size, and every field's byte offset
-module.textures        // name, slot
+module.textures        // name, slot, and whether it is a table
+module.buffers         // name, slot, writable, table, the element's type or struct, its stride and fields under std430
+module.images          // name, slot, type, format
+module.has(.compute)   // which stages the shader has
+module.groups          // each stage's threads a group
+module.mesh            // the most vertices and primitives a mesh stage writes, and what it draws
+module.shared_bytes    // and payload_bytes
+module.spirv_version   // 1.0, or 1.5
 module.binding         // the descriptor sets SPIR-V was written with
 
 try module.uniformBlockNames()   // the names in slot order, for PipelineDesc
@@ -534,6 +662,14 @@ without them:
   refused by a driver that keeps to the specification, so the list is the
   specifications' rather than what one compiler happens to let by.
 
+The new stages bring their own: a stage that does not go with the others,
+a task stage that does not end by handing its work over, a mesh stage that
+never says how much it writes or writes before it does, a group or a mesh
+over its limits, a readonly buffer written, a `vec3` buffer, a texel of an
+image written a component at a time (Direct3D 11 stores a texel whole, so the
+source does too: read it, change it, write it back), an atomic on anything
+other threads do not see, and two resources on one slot.
+
 And two that SPIR-V needed the checker to say, because nothing else could
 lower them: `<` and its kin are for numbers and not bools, and a whole number
 against a float is a float, whichever side it is on (it used to be typed as the
@@ -576,6 +712,9 @@ are installed - the Vulkan SDK's `spirv-val`, `spirv-cross` and `dxc`, found on
 | Is it valid for Vulkan 1.0? | `spirv-val --target-env vulkan1.0` | both modules of every shader |
 | Can a second reader read it? | `spirv-cross` to Vulkan GLSL, HLSL and MSL | both modules of every shader |
 | Is the text a valid input for the Direct3D 12 toolchain? | `dxc -T vs_6_0` / `ps_6_0`, and `-T vs_5_1` / `ps_5_1` | the HLSL of both stages of every shader; entry point `main` |
+| Is a newer shader valid for Vulkan 1.3? | `spirv-val --target-env vulkan1.3` | every module of every shader in `corpus.modern` |
+| Does DXC take its HLSL 6.6, and its HLSL 5.0? | `dxc -T cs_6_6`, `as_6_6`, `ms_6_6`, `vs_6_6`, `ps_6_6` under `-HV 2021`; `cs_5_1` | every stage of every shader in `corpus.modern` |
+| Is its DXIL signed? | DXC in the same process, and `dxil.dll` | every stage, a `DXBC` container with its digest set |
 
 Every shader the library's own tests compile is asked all three, once, and so are
 the ones in `src/corpus.zig`, which exist to be validated: every type and every
@@ -587,6 +726,11 @@ length lands on the end of the stream, that every id is under `Bound`, defined
 once and never used undefined, that the sections are in the specification's
 order, that each block of each function ends in one terminator - and so do the
 decorations read back out of the words and held to `Module.Block`.
+
+`corpus.modern`, in `src/corpus/`, a file a shader, is the new stages': a
+particle system, a histogram, every image format and atomic, every wave
+operation, meshlets with a task stage, a mesh stage of lines, a bindless
+material table, and a vertex stage that pulls its own vertices.
 
 Two things `dxc` says that are worth knowing. `-T vs_5_1` is accepted with a
 warning that dxc *promoted* it to 6.0, so it is the same compile again and not a
@@ -644,7 +788,8 @@ zig build bench                 # time the lexer, the checker and each target (-
 zig build test-native           # the C API, from C
 zig build test-managed          # the C# binding, against the shared library (needs the .NET 10 SDK)
 zig build test-c3 -Dc3c=path/to/c3c   # the C3 module
-zig build native                # the shared and static libraries, and the header
+zig build native                # the shared and static libraries, the header, and DXC beside them on Windows
+zig build native -Ddxc=false    # the same without DXC: no DXIL target
 ```
 
 and, in Fluxion Examples:

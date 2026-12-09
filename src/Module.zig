@@ -38,17 +38,44 @@ const c = @import("c_api");
 
 const Module = @This();
 
-/// One language's two stages. Both are null-terminated, because every shader
-/// compiler in both worlds takes a C string.
+/// One language's stages. Each is null-terminated, because every shader
+/// compiler in both worlds takes a C string; a stage the source does not
+/// have is empty.
 pub const Sources = struct {
     vertex: [:0]const u8,
     fragment: [:0]const u8,
+    compute: [:0]const u8 = "",
+    task: [:0]const u8 = "",
+    mesh: [:0]const u8 = "",
+
+    pub fn of(self: Sources, stage: target.Stage) [:0]const u8 {
+        return switch (stage) {
+            .vertex => self.vertex,
+            .fragment => self.fragment,
+            .compute => self.compute,
+            .task => self.task,
+            .mesh => self.mesh,
+        };
+    }
 };
 
-/// One binary target's two stages: SPIR-V, or whatever a words emitter makes.
+/// One binary target's stages: SPIR-V, or whatever a words emitter makes.
 pub const Words = struct {
     vertex: []const u32,
     fragment: []const u32,
+    compute: []const u32 = &.{},
+    task: []const u32 = &.{},
+    mesh: []const u32 = &.{},
+
+    pub fn of(self: Words, stage: target.Stage) []const u32 {
+        return switch (stage) {
+            .vertex => self.vertex,
+            .fragment => self.fragment,
+            .compute => self.compute,
+            .task => self.task,
+            .mesh => self.mesh,
+        };
+    }
 
     /// The vertex stage as the bytes a driver's create-shader call takes.
     /// The slice is four-byte aligned, which `vkCreateShaderModule` needs and
@@ -62,12 +89,33 @@ pub const Words = struct {
     }
 };
 
+/// One container per stage: DXIL, signed, as `CreateGraphicsPipelineState`
+/// and its kin take it.
+pub const Binaries = struct {
+    vertex: []const u8 = &.{},
+    fragment: []const u8 = &.{},
+    compute: []const u8 = &.{},
+    task: []const u8 = &.{},
+    mesh: []const u8 = &.{},
+
+    pub fn of(self: Binaries, stage: target.Stage) []const u8 {
+        return switch (stage) {
+            .vertex => self.vertex,
+            .fragment => self.fragment,
+            .compute => self.compute,
+            .task => self.task,
+            .mesh => self.mesh,
+        };
+    }
+};
+
 /// What one target produced.
 pub const Output = union(enum) {
     /// The target was not asked for, or the id is not a row of the table.
     none,
     text: Sources,
     words: Words,
+    bytes: Binaries,
 };
 
 pub const Attribute = struct {
@@ -124,6 +172,43 @@ pub const Texture = struct {
     volume: bool = false,
     /// A `texture2d_array`: what is bound there has layers.
     layered: bool = false,
+    /// `texture2d materials[] : 0;`: a table of textures, binding 0 of set
+    /// `bindless_set + slot`, indexed by the shader.
+    bindless: bool = false,
+};
+
+/// A storage buffer: an array of a type's values or of a struct's, as long
+/// as what is bound there.
+pub const Buffer = struct {
+    name: []const u8,
+    /// Its slot, or its table's number when `bindless`.
+    slot: u32,
+    /// False for a `readonly buffer`, which is bound beside the textures.
+    writable: bool,
+    /// `readonly buffer Mesh meshes[] : 0;`: a table of buffers.
+    bindless: bool = false,
+    /// The element's type, or null for a struct.
+    ty: ?ast.Type,
+    /// Bytes from one element to the next, under `std430`.
+    stride: u32,
+    /// The struct's name and fields, offsets under `std430`; empty for a type.
+    struct_name: []const u8 = "",
+    fields: []const Field = &.{},
+};
+
+/// A writable image.
+pub const Image = struct {
+    name: []const u8,
+    slot: u32,
+    ty: ast.Type,
+    format: ast.ImageFormat,
+};
+
+/// What a mesh stage writes at most, and of what.
+pub const Mesh = struct {
+    vertices: u32 = 0,
+    primitives: u32 = 0,
+    topology: enum { triangles, lines } = .triangles,
 };
 
 arena: std.heap.ArenaAllocator,
@@ -136,10 +221,10 @@ glsl: Sources,
 /// GLSL ES 3.00, for WebGL 2. The same text as `glsl` under a different
 /// first few lines - see `glsl.Dialect`.
 glsl_es: Sources,
-/// HLSL for shader model 5.0, for Direct3D 11 - and, unchanged, the input the
-/// Direct3D 12 toolchain compiles to DXBC or DXIL.
+/// HLSL for shader model 5.0, for Direct3D 11. For Direct3D 12, HLSL 6.6
+/// and its DXIL are `output(.hlsl_66)` and `output(.dxil)`.
 hlsl: Sources,
-/// SPIR-V for Vulkan 1.0, one module per stage. Empty when
+/// SPIR-V for Vulkan, one module per stage. Empty when
 /// `target.Id.spirv_vulkan` was not asked for.
 spirv: Words,
 /// What every target of the table wrote, at the position of its id. Read it
@@ -156,6 +241,19 @@ depth_only: bool = false,
 attributes: []const Attribute,
 blocks: []const Block,
 textures: []const Texture,
+buffers: []const Buffer = &.{},
+images: []const Image = &.{},
+/// The stages the source has, a bit per `target.Stage`.
+stage_bits: u8 = 0,
+/// How many threads a group of each compute, task or mesh stage is, by
+/// stage; zero for a vertex or a fragment stage.
+groups: [target.stage_count][3]u32 = @splat(.{ 0, 0, 0 }),
+mesh: Mesh = .{},
+/// Group-shared memory, and what a task stage hands its mesh stage.
+shared_bytes: u32 = 0,
+payload_bytes: u32 = 0,
+/// As the SPIR-V says: 0x00010000, or 0x00010500 for anything newer.
+spirv_version: u32 = 0x00010000,
 /// Worked out on demand by `uniformBlockNames` and `textureNames`, and kept
 /// so that asking twice costs once.
 block_names: ?[]const [:0]const u8 = null,
@@ -176,6 +274,19 @@ pub fn output(self: *const Module, id: target.Id) Output {
     const index = @backingInt(id);
     if (index >= self.outputs.len) return .none;
     return self.outputs[index];
+}
+
+/// Whether the source has this stage.
+pub fn has(self: *const Module, stage: target.Stage) bool {
+    return self.stage_bits & (@as(u8, 1) << @intCast(@backingInt(stage))) != 0;
+}
+
+/// The buffer called `name`, or null.
+pub fn buffer(self: *const Module, name: []const u8) ?Buffer {
+    for (self.buffers) |b| {
+        if (std.mem.eql(u8, b.name, name)) return b;
+    }
+    return null;
 }
 
 /// The block bound to `slot`, or null.

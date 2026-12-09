@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSL-1.0
 
 //! The outputs, by number: which ones `compileWith` writes, and how SPIR-V
-//! numbers what it binds. The numbers are the C core's `fx_shader_target`.
+//! and HLSL number what they bind. The numbers are the C core's
+//! `fx_shader_target` and `fx_shader_stage`.
 
 const std = @import("std");
 
@@ -14,10 +15,32 @@ const std = @import("std");
 /// a magic base. That is the same contract the RHI has - two slot spaces,
 /// `setUniformBuffer(slot)` and `setTexture(slot)` - so a pipeline layout is
 /// two sets, and the shader, the layout and the calls agree by construction.
+///
+/// A writable buffer or image at slot `n` is binding `n` of `storage_set`,
+/// and a readonly buffer binding `n` of `texture_set`, beside the textures.
+/// A table - `texture2d materials[] : 0;` - is binding 0 of set
+/// `bindless_set + 0`, and in HLSL register space `bindless_set + 0`; all
+/// else of HLSL's is in space 0.
 pub const BindingLayout = struct {
     uniform_set: u32 = 0,
     texture_set: u32 = 1,
+    storage_set: u32 = 2,
+    bindless_set: u32 = 3,
 };
+
+/// A stage, by number.
+pub const Stage = enum(u8) {
+    vertex = 0,
+    fragment = 1,
+    compute = 2,
+    /// Direct3D's amplification stage: groups of mesh stages, decided on
+    /// the GPU.
+    task = 3,
+    mesh = 4,
+};
+
+/// How many stages there are.
+pub const stage_count = 5;
 
 /// One output, by its number.
 pub const Id = enum(u8) {
@@ -28,14 +51,21 @@ pub const Id = enum(u8) {
     /// Direct3D 11, and the source the Direct3D 12 toolchain compiles:
     /// `Module.hlsl`.
     hlsl_50 = 2,
-    /// Vulkan 1.0, as SPIR-V 1.0: one module per stage, in
+    /// Vulkan, as SPIR-V 1.0 - or 1.5 for a shader with a compute, task or
+    /// mesh stage, a buffer, an image, shared memory, an atomic, a barrier, a
+    /// wave operation or a table: one module per stage, in
     /// `Module.output(.spirv_vulkan).words`.
     spirv_vulkan = 3,
+    /// Direct3D 12, as HLSL for shader model 6.6: the text DXC compiles.
+    hlsl_66 = 4,
+    /// Direct3D 12: the HLSL 6.6 compiled and signed by Microsoft's DXC, on
+    /// Windows, in `Module.output(.dxil).bytes`.
+    dxil = 5,
     _,
 };
 
 /// How many outputs there are.
-pub const count = 4;
+pub const count = 6;
 
 /// Which outputs to write, as a set of ids.
 pub const Set = struct {
@@ -49,6 +79,9 @@ pub const Set = struct {
     /// Every target this library ships: what `compile` writes, and what a
     /// program hands Fluxion RHI so that one shader runs on every backend.
     pub const every: Set = text_targets.with(.spirv_vulkan);
+    /// What a shader with anything newer than a vertex and a fragment stage
+    /// is written as: HLSL 6.6 and SPIR-V 1.5. Add `.dxil` for DXC's.
+    pub const modern: Set = .of(&.{ .hlsl_66, .spirv_vulkan });
 
     pub fn of(ids: []const Id) Set {
         var set: Set = .{};
@@ -69,12 +102,16 @@ pub const Set = struct {
 
 /// What `compileWith` is asked for.
 pub const Options = struct {
-    /// Which targets to write. The default is every one: the three text
-    /// languages and SPIR-V. Ask for the one the backend runs, and only it
-    /// is written.
+    /// Which targets to write. The default is the four every shader of a
+    /// vertex and a fragment stage has: the three text languages and SPIR-V.
+    /// Ask for the one the backend runs, and only it is written; a target
+    /// that cannot say the shader fails the compile, saying why.
     targets: Set = .every,
-    /// Where SPIR-V puts uniform blocks and textures.
+    /// Where SPIR-V and HLSL 6.6 put what they bind.
     binding: BindingLayout = .{},
+    /// DXIL: the folder `dxcompiler.dll` and `dxil.dll` are in; null for
+    /// the one the program is in, then wherever Windows looks.
+    dxc_directory: ?[:0]const u8 = null,
     /// SPIR-V: write `OpName` for every variable, function and member, so a
     /// disassembly reads like the source. Off by default, because a name is
     /// bytes a driver reads past.
@@ -96,4 +133,6 @@ test "a set holds ids" {
     try testing.expect(!set.contains(@fromBackingInt(200)));
     try testing.expect(Set.text_targets.contains(.glsl_es_300));
     try testing.expect(!Set.text_targets.contains(.spirv_vulkan));
+    try testing.expect(Set.modern.contains(.hlsl_66));
+    try testing.expect(!Set.modern.contains(.glsl_330));
 }

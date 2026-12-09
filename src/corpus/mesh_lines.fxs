@@ -1,0 +1,25 @@
+// A grid of lines from a mesh stage alone, without a task stage or a
+// vertex stage, with shared memory between its threads.
+uniform Grid : 0 {
+    mat4 view_projection;
+    vec4 colour;
+}
+
+varying vec4 shade;
+shared vec2 corners[16];
+
+mesh(16) lines(16, 8) {
+    set_mesh_outputs(16u, 8u);
+    corners[local_index] = vec2(float(local_index % 4u), float(local_index / 4u));
+    group_barrier();
+    vec2 corner = corners[local_index];
+    position[local_index] = view_projection * vec4(corner, 0.0, 1.0);
+    shade[local_index] = colour;
+    if (local_index < 8u) {
+        indices[local_index] = uvec2(local_index * 2u, local_index * 2u + 1u);
+    }
+}
+
+fragment {
+    target = shade;
+}
