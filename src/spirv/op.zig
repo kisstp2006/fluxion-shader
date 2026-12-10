@@ -44,6 +44,7 @@ pub const Op = enum(u16) {
     type_vector = 23,
     type_matrix = 24,
     type_image = 25,
+    type_sampler = 26,
     type_sampled_image = 27,
     type_array = 28,
     type_runtime_array = 29,
@@ -336,6 +337,7 @@ pub fn info(op: Op) Info {
         .type_float => .{ .has_result = t, .operands = &.{.lit} },
         .type_vector, .type_matrix => .{ .has_result = t, .operands = &.{ .id, .lit } },
         .type_image => .{ .has_result = t, .operands = &.{ .id, .lit, .lit, .lit, .lit, .lit, .lit } },
+        .type_sampler => .{ .has_result = t, .operands = &.{} },
         .type_sampled_image => .{ .has_result = t, .operands = &.{.id} },
         .type_array => .{ .has_result = t, .operands = &.{ .id, .id } },
         .type_runtime_array => .{ .has_result = t, .operands = &.{.id} },
@@ -452,7 +454,7 @@ pub fn section(op: Op) Section {
         .execution_mode => .execution_modes,
         .source, .name, .member_name => .debug,
         .decorate, .member_decorate => .annotations,
-        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampled_image, .type_array, .type_runtime_array, .type_struct, .type_pointer, .type_function, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
+        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampler, .type_sampled_image, .type_array, .type_runtime_array, .type_struct, .type_pointer, .type_function, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
         else => .functions,
     };
 }

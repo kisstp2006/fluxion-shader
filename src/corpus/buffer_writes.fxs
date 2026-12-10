@@ -1,0 +1,41 @@
+// Writes into buffers every way the language has - a field, parts of a
+// vector, `-=` and `*=`, matrices, an atomic's old value, a loop whose
+// step is a buffer's - which HLSL stores as raw bytes at std430 offsets.
+struct Body {
+    mat4 placement;
+    vec3 velocity;
+    float mass;
+    uvec2 cells;
+    int hits;
+}
+
+buffer Body bodies : 0;
+buffer vec4 points : 1;
+buffer uint counters : 2;
+readonly buffer float weights : 3;
+buffer mat4 frames : 4;
+
+compute(64) {
+    uint index = global_id.x;
+    if (index < buffer_length(bodies)) {
+        bodies[index].velocity.y -= 9.8 * weights[index % buffer_length(weights)];
+        bodies[index].velocity.xz = bodies[index].velocity.zx;
+        bodies[index].placement *= frames[0];
+        bodies[index].placement = bodies[index].placement * frames[index];
+        frames[index] = bodies[index].placement;
+        frames[index] *= bodies[0].placement;
+        bodies[index].cells.y = 3u;
+        bodies[index].mass *= 0.5;
+        points[index] = vec4(bodies[index].velocity, bodies[index].mass);
+        points[index].wzyx += vec4(1.0, 2.0, 3.0, 4.0);
+        points[index].xyz.zy = vec2(5.0, 6.0);
+        points[index] *= frames[index];
+        uint before = atomic_add(counters[0], 1u);
+        counters[1] = atomic_max(counters[2], index + before);
+        atomic_add(bodies[index].hits, 1);
+        counters[3] = 0u;
+        for (; counters[3] < 4u; counters[3] += 1u) {
+            points[index].x += 1.0;
+        }
+    }
+}

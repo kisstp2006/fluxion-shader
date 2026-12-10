@@ -87,10 +87,12 @@ test "a compute stage says how large its groups are, and lays out its buffers un
     const hlsl = module.output(.hlsl_66).text;
     try testing.expectEqualStrings("", hlsl.vertex);
     try expectContains(hlsl.compute, "[numthreads(64, 1, 1)]");
-    try expectContains(hlsl.compute, "RWStructuredBuffer<Particle> particles : register(u0);");
-    try expectContains(hlsl.compute, "StructuredBuffer<float4> forces : register(t0);");
-    // HLSL packs a struct tightly, and std430 rounds it up to its largest member.
-    try expectContains(hlsl.compute, "uint fluxion_pad1;");
+    // Every buffer is raw bytes at its storage slot, read and written at the
+    // std430 offsets: a readonly one too, as the rhi binds it as storage.
+    try expectContains(hlsl.compute, "RWByteAddressBuffer particles : register(u0);");
+    try expectContains(hlsl.compute, "RWByteAddressBuffer forces : register(u1);");
+    try expectContains(hlsl.compute, "asfloat(forces.Load4((uint)((index % fluxion_length_forces())) * 16u))");
+    try expectContains(hlsl.compute, "particles.Store((uint)(index) * 48u + 36u, asuint(");
     try expectContains(module.hlsl.compute, "[numthreads(64, 1, 1)]");
     const words = module.output(.spirv_vulkan).words;
     try testing.expectEqual(op.version_1_5, words.compute[1]);
@@ -131,18 +133,20 @@ test "an image says what it holds, and a table that it is one" {
         try testing.expectEqual(ty, image.ty);
         try testing.expectEqual(@as(u32, @intCast(slot)), image.slot);
     }
-    try expectContains(images.output(.hlsl_66).text.compute, "RWTexture2DArray<float2> layers : register(u3);");
+    // The images come after the eight storage buffers.
+    try expectContains(images.output(.hlsl_66).text.compute, "RWTexture2DArray<float2> layers : register(u11);");
 
     var tables = try compileModern(source("bindless"), .modern);
     defer tables.deinit();
-    try testing.expect(tables.textures[0].bindless);
-    try testing.expect(tables.buffers[0].bindless and !tables.buffers[0].writable);
+    try testing.expect(tables.textures[0].bindless and !tables.textures[0].sampler);
+    try testing.expect(tables.textures[1].bindless and tables.textures[1].sampler);
+    try testing.expect(!tables.buffers[0].bindless and !tables.buffers[0].writable);
     const fragment = tables.output(.hlsl_66).text.fragment;
-    // Table n is register space bindless_set + n, from register 0.
-    try expectContains(fragment, "Texture2D pictures[] : register(t0, space3);");
-    try expectContains(fragment, "SamplerState pictures_sampler[] : register(s0, space3);");
-    try expectContains(fragment, "StructuredBuffer<Material> materials[] : register(t0, space4);");
-    try expectContains(fragment, "NonUniformResourceIndex(");
+    // The table is space 1: its textures from t0, its samplers from s0.
+    try expectContains(fragment, "Texture2D pictures[] : register(t0, space1);");
+    try expectContains(fragment, "SamplerState samplers[] : register(s0, space1);");
+    try expectContains(fragment, "RWByteAddressBuffer materials : register(u0);");
+    try expectContains(fragment, ".Sample(samplers[NonUniformResourceIndex(");
 }
 
 test "a shader of a vertex and a fragment stage alone is SPIR-V 1.0, and one with more is 1.5" {
@@ -198,7 +202,7 @@ test "what a group shares is refused where there is no group" {
     try expectRefused(
         \\buffer vec3 normals : 0;
         \\compute(8) { normals[0] = vec3(1.0); }
-    , "each vec3 of a buffer is sixteen bytes from the next in SPIR-V and twelve in HLSL; use a vec4, or a struct");
+    , "each vec3 of a buffer is sixteen bytes from the next under std430, not the twelve of an array of them on the CPU; use a vec4, or a struct");
     try expectRefused(
         \\image2d rgba8 picture : 0;
         \\compute(8, 8) { picture[ivec2(global_id.xy)].a = 1.0; }
@@ -208,6 +212,50 @@ test "what a group shares is refused where there is no group" {
         \\buffer vec4 colours : 0;
         \\compute(8) { colours[0] = sample(picture, vec2(0.5)); }
     , "`sample` takes a slope from the neighbouring pixels, and the compute stage has none");
+}
+
+test "the table is one range of textures and one of samplers, and a buffer a storage slot" {
+    try expectRefused(
+        \\texture2d pictures[] : 0;
+        \\compute(8) { }
+    , "the table has no slot: a shader has one table, of textures and of samplers, and `pictures[i]` picks from it");
+    try expectRefused(
+        \\texture2d pictures[];
+        \\texture3d volumes[];
+        \\compute(8) { }
+    , "`volumes` is a second array of the table's textures; a shader declares one, as the table is one range of them");
+    try expectRefused(
+        \\sampler nearest : 0;
+        \\compute(8) { }
+    , "a sampler is the table's, `sampler nearest[];`: a texture bound to a slot brings its own");
+    try expectRefused(
+        \\readonly buffer vec4 colours[] : 0;
+        \\compute(8) { }
+    , "a buffer is bound to a slot of its own, and the table holds textures and samplers: put the elements of many in one buffer");
+    try expectRefused(
+        \\texture2d_shadow shadows[];
+        \\compute(8) { }
+    , "a texture2d_shadow is bound to a slot of its own");
+    try expectRefused(
+        \\texture2d pictures[];
+        \\sampler samplers[];
+        \\varying vec2 uv;
+        \\vertex { uv = vec2(0.0); position = vec4(0.0); }
+        \\fragment { target = sample(pictures[0], uv); }
+    , "a texture of the table has no sampler of its own; `sample(texture2d(pictures[i], samplers[j]), ...)` reads it with one of the table's");
+    try expectRefused(
+        \\buffer uint counts : 8;
+        \\compute(8) { counts[0] = 1u; }
+    , "a buffer's slot is 0 to 7: there are 8 storage slots, and the images' come after them");
+    try expectRefused(
+        \\buffer uint counts : 0;
+        \\readonly buffer uint limits : 0;
+        \\compute(8) { counts[0] = limits[0]; }
+    , "two buffers share slot 0: a readonly and a writable one are both bound as storage");
+    try expectRefused(
+        \\image2d rgba8 picture : 4;
+        \\compute(8, 8) { picture[ivec2(global_id.xy)] = vec4(1.0); }
+    , "an image's slot is 0 to 3");
 }
 
 test "the stages go together one way" {

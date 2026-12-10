@@ -94,7 +94,7 @@ static class Program
         Check(compute.SpirvVersion == 0x00010500u && compute[ShaderTarget.SpirvVulkan].Words(ShaderStage.Compute)![1] == 0x00010500u, "spir-v 1.5");
         Check(compute[ShaderTarget.SpirvVulkan].VertexWords == null, "no vertex stage");
         Check(compute[ShaderTarget.Hlsl66].Text(ShaderStage.Compute)!.Contains("[numthreads(64, 1, 1)]"), "hlsl 6.6 group");
-        Check(compute.Buffers is [{ Name: "particles", Writable: true, Type: ShaderType.Void, StructName: "Particle", Stride: 48 }, { Name: "forces", Writable: false, Type: ShaderType.Vec4, Stride: 16 }], "buffers");
+        Check(compute.Buffers is [{ Name: "particles", Writable: true, Type: ShaderType.Void, StructName: "Particle", Stride: 48 }, { Name: "forces", Slot: 1, Writable: false, Type: ShaderType.Vec4, Stride: 16 }], "buffers");
         Check(compute.Buffers[0].Fields is [_, { Offset: 16 }, { Offset: 32 }, { Name: "seed", Type: ShaderType.Uint, Offset: 36 }], "struct fields");
         if (dxc) Check(compute[ShaderTarget.Dxil].Bytes(ShaderStage.Compute) is [(byte)'D', (byte)'X', (byte)'B', (byte)'C', ..], "dxil container");
 

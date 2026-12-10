@@ -32,7 +32,7 @@ pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", 
 pub const control = [_][]const u8{ "if", "else", "for", "while", "return", "discard" };
 pub const constants = [_][]const u8{ "true", "false" };
 
-/// Every type's name, `void` to `image2d_array`.
+/// Every type's name, `void` to `sampler`.
 pub const types = blk: {
     const fields = fx_meta.enumFields(@typeInfo(ast.Type).@"enum");
     var names: [fields.len][]const u8 = undefined;
@@ -163,7 +163,7 @@ pub const type_docs = [_]Word{
     .{ .name = "uvec2", .detail = "uvec2", .doc = "Two whole numbers that are never negative." },
     .{ .name = "uvec3", .detail = "uvec3", .doc = "Three whole numbers that are never negative." },
     .{ .name = "uvec4", .detail = "uvec4", .doc = "Four whole numbers that are never negative: four bytes of an attribute, read as they are." },
-    .{ .name = "texture2d", .detail = "texture2d", .doc = "A picture, read with `sample` or `sample_level`." },
+    .{ .name = "texture2d", .detail = "texture2d", .doc = "A picture, read with `sample` or `sample_level`. `texture2d pictures[];` is the table's textures, which a shader picks by index and samples with one of the table's samplers: `sample(texture2d(pictures[i], samplers[j]), uv)`." },
     .{ .name = "texture_cube", .detail = "texture_cube", .doc = "Six square pictures, a cube's faces, read by a direction from its middle with `sample`: a sky, a reflection." },
     .{ .name = "texture2d_shadow", .detail = "texture2d_shadow", .doc = "A depth picture, read by comparing with it: `sample_compare`. A shadow map." },
     .{ .name = "texture3d", .detail = "texture3d", .doc = "A volume - slices of a picture - read at a place inside it, from nought to one each way, with `sample` or `sample_level`." },
@@ -171,6 +171,7 @@ pub const type_docs = [_]Word{
     .{ .name = "image2d", .detail = "image2d FORMAT NAME : SLOT;", .doc = "A picture written and read texel by texel, at an ivec2: `image2d rgba16f output : 0;`." },
     .{ .name = "image3d", .detail = "image3d FORMAT NAME : SLOT;", .doc = "A volume written and read texel by texel, at an ivec3." },
     .{ .name = "image2d_array", .detail = "image2d_array FORMAT NAME : SLOT;", .doc = "Layers of a picture written and read texel by texel, at an ivec3 whose z is the layer." },
+    .{ .name = "sampler", .detail = "sampler NAME[];", .doc = "The table's samplers, apart from its textures: `texture2d(pictures[i], samplers[j])` is a texture of the table with one of them, to `sample`." },
 };
 
 pub const keyword_docs = [_]Word{
@@ -185,8 +186,8 @@ pub const keyword_docs = [_]Word{
     .{ .name = "task", .detail = "task(x, y, z) { ... }", .doc = "The task stage: groups of threads that decide how many groups of the mesh stage to start, with `dispatch_mesh`, and hand them the payload." },
     .{ .name = "mesh", .detail = "mesh(x, y, z) triangles(vertices, primitives) { ... }", .doc = "The mesh stage: groups of threads that write vertices and primitives - `triangles` or `lines` - for the fragment stage, instead of a vertex stage." },
     .{ .name = "struct", .detail = "struct NAME { TYPE NAME; ... }", .doc = "The element of a buffer, laid out under std430." },
-    .{ .name = "buffer", .detail = "buffer TYPE NAME : SLOT;", .doc = "An array of values or structs, as long as what is bound there, that the shader reads and writes. `NAME[]` is a table of them." },
-    .{ .name = "readonly", .detail = "readonly buffer TYPE NAME : SLOT;", .doc = "A buffer the shader only reads, bound beside the textures." },
+    .{ .name = "buffer", .detail = "buffer TYPE NAME : SLOT;", .doc = "An array of values or structs, as long as what is bound there, that the shader reads and writes, at a storage slot of eight it shares with `readonly` buffers." },
+    .{ .name = "readonly", .detail = "readonly buffer TYPE NAME : SLOT;", .doc = "A buffer the shader only reads, bound as storage at a slot of its own: a readonly and a writable buffer never share one." },
     .{ .name = "shared", .detail = "shared TYPE NAME[N];", .doc = "Memory every thread of a group reads and writes: `group_barrier` between." },
     .{ .name = "payload", .detail = "payload TYPE NAME;", .doc = "What a task stage writes and hands every group of the mesh stage it starts." },
     .{ .name = "if", .detail = "if (condition) { ... } else { ... }", .doc = "One way or the other." },

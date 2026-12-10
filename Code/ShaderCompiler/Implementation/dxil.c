@@ -2,7 +2,10 @@
 /* HLSL 6.6 made DXIL by Microsoft's DXC: dxcompiler.dll compiles, and
    dxil.dll validates and signs what it writes, without which Direct3D 12
    refuses it. Both are loaded at the first use, so nothing else of the
-   library needs them; DXIL is written on Windows only. */
+   library needs them; DXIL is written on Windows only. It is shader model
+   6.5's: nothing the text says needs more, and 6.5 is what Fluxion RHI's
+   Direct3D 12 backend asks a card for and what Windows 10's own Direct3D
+   12 runs. */
 #include "internal.h"
 
 #ifndef _WIN32
@@ -140,7 +143,8 @@ static const char *kept_text(Ctx *c, Blob *blob) {
 
 const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, size_t *count,
                          const char **reason) {
-    static const wchar_t *const profiles[STAGE_COUNT] = { L"vs_6_6", L"ps_6_6", L"cs_6_6", L"as_6_6", L"ms_6_6" };
+    /* Shader model 6.5, for every stage alike. */
+    static const wchar_t *const profiles[STAGE_COUNT] = { L"vs_6_5", L"ps_6_5", L"cs_6_5", L"as_6_5", L"ms_6_5" };
     CreateInstance create = load_dxc(directory);
     if (!create) {
         *reason = "dxcompiler.dll and dxil.dll are neither in dxc_directory, beside this library nor where Windows looks";

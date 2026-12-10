@@ -15,7 +15,7 @@ stage:
 | `text.c`, `glsl.c` | The tree as GLSL 3.30 core, and as GLSL ES 3.00 for WebGL 2. |
 | `hlsl.c` | The tree as HLSL, for shader model 5.0 and for 6.6. |
 | `spirv.c` | The tree as SPIR-V, one module per stage, as words: 1.0 for Vulkan 1.0, and 1.5 for a shader with anything newer than a vertex and a fragment stage. |
-| `dxil.c` | HLSL 6.6 handed to Microsoft's DirectX Shader Compiler, loaded at run time on Windows, and the signed DXIL it gives back. |
+| `dxil.c` | HLSL 6.6 handed to Microsoft's DirectX Shader Compiler, loaded at run time on Windows, and the signed DXIL for shader model 6.5 it gives back. |
 | `api.c` | `fx_shader_compile` and the rest of `Code/ShaderCompiler/fluxion_shader.h`. |
 
 The Zig module, `src/`, is that core behind the API it has always had:
@@ -241,7 +241,7 @@ says what it draws and the most of each it writes:
 struct Particle { vec4 place; vec4 velocity; float age; uint seed; }
 
 buffer Particle particles : 0;
-readonly buffer vec4 forces : 0;
+readonly buffer vec4 forces : 1;
 
 compute(64) {
     uint i = global_id.x;
@@ -259,11 +259,11 @@ compute(64) {
 | `mesh(32) triangles(64, 124) { … }`, `mesh(16) lines(16, 8)` | A mesh stage of at most 128 threads, writing at most that many vertices and triangles or lines (256 of each at most). It says how many it wrote, `set_mesh_outputs(vertices, primitives);`, before it writes any. |
 | `struct Particle { vec4 place; float age; }` | What a buffer holds: fields of one value each, laid out under `std430`. |
 | `buffer Particle particles : 0;` | A buffer the stages read and write, at slot 0: `particles[i]`, `particles[i].age`. |
-| `readonly buffer vec4 forces : 0;` | A buffer the stages only read. Its slots are the textures': a texture and a readonly buffer cannot share one. |
-| `image2d rgba16f shaded : 0;` | A picture the stages write: `shaded[ivec2(at)]` is a texel, read and written whole. `image3d`, `image2d_array` (at an `ivec3`) and fifteen formats, `rgba32f` to `r32i`. Its slots are writable buffers'. |
+| `readonly buffer vec4 forces : 1;` | A buffer the stages only read. Its slots are the writable buffers', 0 to 7: two buffers cannot share one. |
+| `image2d rgba16f shaded : 0;` | A picture the stages write: `shaded[ivec2(at)]` is a texel, read and written whole. `image3d`, `image2d_array` (at an `ivec3`) and fifteen formats, `rgba32f` to `r32i`. Its slots, 0 to 3, are its own, bound after the buffers'. |
 | `shared uint bins[256];` | Memory the threads of a group share: at most 32 KiB, 28 KiB beside a mesh stage. |
 | `payload uint chosen[32];` | What the task stage writes and the mesh stage reads: at most 16 KiB. |
-| `texture2d pictures[] : 0;`, `readonly buffer Material materials[] : 1;` | A table - bindless - of textures or of buffers, table 0 and table 1: `sample(pictures[i], uv)`, `materials[i][j]`. One is chosen by an index any thread may have. |
+| `texture2d pictures[];`, `sampler samplers[];` | The table - bindless - of textures, and the one of samplers, each chosen by an index any thread may have. `sample(texture2d(pictures[i], samplers[j]), uv)` pairs any texture with any sampler; a bare `pictures[i]` is for `texel_fetch` and `texture_size`. A shader has one of each at most, and no table of buffers: a buffer of structs, indexed, is one. |
 | `global_id`, `group_id`, `local_id`, `local_index` | Where the thread is: in the dispatch, its group in the dispatch, and in its group (`uvec3`), and that as one number (`uint`). |
 | `position[i]`, `tint[i]`, `indices[i]`, `cull_primitive[i]` | What a mesh stage writes, a vertex or a primitive at a time: the position and the varyings, each primitive's `uvec3` (`uvec2` for lines), and whether to drop it. |
 
@@ -278,9 +278,9 @@ The functions that go with them:
 
 | This language | HLSL 6.6 | SPIR-V 1.5 |
 | --- | --- | --- |
-| `buffer_length(b)` | `b.GetDimensions(count, stride)` | `OpArrayLength` |
+| `buffer_length(b)` | `b.GetDimensions(bytes)`, over the element's stride | `OpArrayLength` |
 | `image_size(image)` | `image.GetDimensions(w, h)` | `OpImageQuerySize` |
-| `atomic_add`, `_min`, `_max`, `_and`, `_or`, `_xor`, `_exchange` (`dest`, `value`) | `InterlockedAdd(dest, value, original)` and its kin | `OpAtomicIAdd` and its kin, `Workgroup` scope on shared memory and `Device` on a buffer or an image |
+| `atomic_add`, `_min`, `_max`, `_and`, `_or`, `_xor`, `_exchange` (`dest`, `value`) | `InterlockedAdd(dest, value, original)` and its kin; on a buffer, its method at the element's byte address | `OpAtomicIAdd` and its kin, `Workgroup` scope on shared memory and `Device` on a buffer or an image |
 | `atomic_compare_exchange(dest, compare, value)` | `InterlockedCompareExchange`, or `InterlockedCompareStore` when what was there is not used | `OpAtomicCompareExchange` |
 | `group_barrier()`, `device_barrier()`, `all_barrier()` | `GroupMemoryBarrierWithGroupSync` and the other two | `OpControlBarrier` with the matching memory semantics |
 | `wave_lane_count()`, `wave_lane_index()`, `wave_is_first_lane()` | `WaveGetLaneCount` and the other two | `SubgroupSize`, `SubgroupLocalInvocationId`, `OpGroupNonUniformElect` |
@@ -375,7 +375,7 @@ const bytes = spv.vertexBytes();                   // []align(4) const u8, for v
 | `hlsl_50` | `hlsl` | text | HLSL for shader model 5.0, for Direct3D 11 - and the text the Direct3D 12 toolchain compiles. `module.hlsl`. |
 | `spirv_vulkan` | `spirv` | words | SPIR-V 1.0 for Vulkan 1.0, and 1.5 for Vulkan 1.2 when the shader has anything newer. `module.spirv`. |
 | `hlsl_66` | `hlsl` | text | HLSL for shader model 6.6, for Direct3D 12: every stage and every resource. |
-| `dxil` | `hlsl` | bytes | The same HLSL 6.6 compiled and signed by DXC, a container per stage; on Windows. |
+| `dxil` | `hlsl` | bytes | The same HLSL 6.6 compiled for shader model 6.5 and signed by DXC, a container per stage; on Windows. |
 
 `module.glsl`, `module.glsl_es`, `module.hlsl` and `module.spirv` are four of
 the rows of `module.output`, kept as fields because every caller wants them.
@@ -400,7 +400,9 @@ cannot say, and which targets can:
 
 `dxil` is not an emitter of this library's: it is the HLSL 6.6 handed to
 Microsoft's DirectX Shader Compiler, `dxcompiler.dll`, in the same process,
-compiled `-O3` under HLSL 2021 with the debug information and the reflection
+compiled for shader model 6.5 - nothing the text says needs more, it is what
+Fluxion RHI asks a card for, and Windows 10's Direct3D 12 runs no newer -
+`-O3` under HLSL 2021 with the debug information and the reflection
 stripped, and signed by `dxil.dll`, its validator - so a container that comes
 back was validated, and what DXC says is wrong comes back as the message. The
 two DLLs come from DXC's own release on GitHub (`dxc_2026_11_26.zip`, version
@@ -510,7 +512,9 @@ is the projection's job, or a negative-height viewport's.
 
 ### Resources
 
-**A descriptor set per kind of resource, and binding = slot.**
+**A descriptor set per kind of resource, and binding = slot.** This is
+[Fluxion RHI](https://github.com/kisstp2006/fluxion-rhi)'s shader contract,
+which its README sets out in the same terms.
 
 | | Set | Binding | Storage class |
 | --- | --- | --- | --- |
@@ -519,23 +523,31 @@ is the projection's job, or a negative-height viewport's.
 | `texture2d_shadow shadows : n;` | 1 | `n` | the same over a 2D depth image |
 | `texture3d fog : n;` | 1 | `n` | the same over a 3D float image |
 | `texture2d_array maps : n;` | 1 | `n` | the same over a 2D float image, arrayed |
-| `readonly buffer T b : n;` | 1 | `n` | `StorageBuffer`, a runtime array in a `Block` struct, `NonWritable` |
-| `buffer T b : n;` | 2 | `n` | `StorageBuffer`, the same and writable |
-| `image2d f picture : n;` | 2 | `n` | `UniformConstant`, a storage image of that format |
-| `texture2d pictures[] : n;`, `readonly buffer T b[] : n;` | 3 + `n` | 0 | a runtime array of the texture or the buffer, each index `NonUniform` |
+| `buffer T b : n;`, `readonly buffer T b : n;` | 2 | `n`, 0 to 7 | `StorageBuffer`, a runtime array in a `Block` struct; a readonly one `NonWritable` |
+| `image2d f picture : n;` | 2 | `8 + n`, `n` 0 to 3 | `UniformConstant`, a storage image of that format |
+| `sampler samplers[];` | 3 | 0 | `UniformConstant`, a runtime array of `OpTypeSampler` |
+| `texture2d pictures[];` | 3 | 1 | `UniformConstant`, a runtime array of 2D float images; each index `NonUniform`, and the `OpSampledImage` a sample pairs it into |
 
 The HLSL says the same thing with registers: a block is `b<slot>`, a texture
-and its sampler `t<slot>` and `s<slot>`, a readonly buffer `t<slot>`, a
-writable buffer and an image `u<slot>`, all in space 0; and table `n` is
-register 0 of space `3 + n`. The writable set and the first table's are
-`BindingLayout.storage_set` (2) and `bindless_set` (3).
+and its sampler `t<slot>` and `s<slot>`, a buffer - readonly or not - a
+`RWByteAddressBuffer` at `u<slot>` and an image `u<8 + slot>`, all in space 0;
+the table of textures is an unbounded `Texture2D` array at `t0, space1` and
+the table of samplers a `SamplerState` array at `s0, space1`. HLSL 5.0 and 6.6
+read and write a buffer as raw bytes at the `std430` offsets `Module.buffers`
+gives, so a struct is laid out the same in every target and on the CPU that
+fills it, and `buffer_length` is the length of the part bound.
 
-That matches the RHI, which has two slot spaces (`setUniformBuffer(slot)` and
-`setTexture(slot)`), needs no magic base numbers, and keeps the binding of a
-resource a pure function of what it is and its slot. The two set numbers are
-`Options.binding`, a `BindingLayout` with those defaults, and `Module.binding`
-hands back the ones a module was written with. Every block and texture is in
-both modules, used or not, so one pipeline layout serves both stages.
+Textures and samplers are two tables, not a sampler for each texture: Direct3D
+12's sampler heap holds 2048, which thousands of textures would not fit in,
+and a few samplers serve them all. A table is as long as the RHI's
+`fx_rhi_create_bindless` made it.
+
+The binding of a resource is a pure function of what it is and its slot,
+with no magic base numbers. The storage set and the tables' are
+`Options.binding`, a `BindingLayout` with `storage_set` 2 and `bindless_set`
+3, and `Module.binding` hands back the ones a module was written with. Every
+block and texture is in both modules, used or not, so one pipeline layout
+serves both stages.
 
 **A block's layout is the one `Module.Block` says.** Every member is `Offset`ed
 at its `byte_offset`, a matrix is `ColMajor` with `MatrixStride 16`, and that is
@@ -572,7 +584,7 @@ marked.
 
 | Missing | Because |
 | --- | --- |
-| Structs outside a buffer, and arrays in a function (next) | A struct is rounded to sixteen in `std140` and not in a constant buffer; an array in a function is another kind of local in four targets. A struct as a buffer's element is here, laid out under `std430` with the gaps HLSL leaves filled, and so is an array in a uniform block, in shared memory and in the payload. |
+| Structs outside a buffer, and arrays in a function (next) | A struct is rounded to sixteen in `std140` and not in a constant buffer; an array in a function is another kind of local in four targets. A struct as a buffer's element is here, laid out under `std430` and read at those offsets in every target, and so is an array in a uniform block, in shared memory and in the payload. |
 | Integer vectors (next) | Nothing needs them yet, and every one is another set of conversion rules to get right in four targets. |
 | Cube samplers (next) | `texture2d`, `texture2d_shadow`, `texture3d` and `texture2d_array` are the image types; each other is another `OpTypeImage` and another method in HLSL. |
 | `frag_coord` (next) | Its origin is the bottom left in OpenGL and the top left everywhere else, and correcting it needs the viewport height, which a shader cannot invent. |
@@ -580,7 +592,7 @@ marked.
 | `==` on vectors | GLSL returns one `bool` and HLSL returns a vector of them. Compare the components you mean. |
 | `%` on floats | `mod` is the one for those. `%` is whole numbers. |
 | DXBC as a target | Direct3D 11 compiles the HLSL 5.0 with `d3dcompiler`, and there is no second compiler to call into for it. DXIL is here, through DXC. |
-| A `vec3` in a buffer | Its elements are sixteen bytes apart in SPIR-V's `std430` and twelve in HLSL's structured buffer. A `vec4`, or a struct, says the same thing everywhere. |
+| A `vec3` in a buffer | Its elements are sixteen bytes apart under `std430`, not the twelve of an array of them on the CPU. A `vec4`, or a struct, says the same thing everywhere. |
 
 ## What comes out
 
@@ -595,8 +607,8 @@ module.output(.spirv_vulkan).words.vertex   // Vulkan, when asked for
 
 module.attributes      // name, type, location
 module.blocks          // name, slot, size, and every field's byte offset
-module.textures        // name, slot, and whether it is a table
-module.buffers         // name, slot, writable, table, the element's type or struct, its stride and fields under std430
+module.textures        // name, slot, and whether it is the table of textures or of samplers
+module.buffers         // name, slot, writable, the element's type or struct, its stride and fields under std430
 module.images          // name, slot, type, format
 module.has(.compute)   // which stages the shader has
 module.groups          // each stage's threads a group

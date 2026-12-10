@@ -29,6 +29,8 @@ public enum ShaderType : uint
 {
     Void, Bool, Int, Float, Vec2, Vec3, Vec4, Mat2, Mat3, Mat4, Uint, IVec2, IVec3, IVec4, UVec2, UVec3, UVec4,
     Texture2D, Texture2DShadow, Texture3D, Texture2DArray, TextureCube, Image2D, Image3D, Image2DArray,
+    /// <summary>The table's samplers: <c>sampler samplers[];</c>.</summary>
+    Sampler,
 }
 
 /// <summary>What a writable image holds: fx_shader_image_format.</summary>
@@ -52,9 +54,9 @@ public sealed record ShaderOptions
     public ShaderTargets Targets { get; init; } = ShaderTargets.All;
     public uint UniformSet { get; init; } = 0;
     public uint TextureSet { get; init; } = 1;
-    /// <summary>SPIR-V: the set of every writable buffer and image.</summary>
+    /// <summary>SPIR-V: the set of every buffer, readonly or writable, at binding = slot (0 to 7), and of every image, at 8 + slot.</summary>
     public uint StorageSet { get; init; } = 2;
-    /// <summary>SPIR-V and HLSL: table n is set or register space BindlessSet + n.</summary>
+    /// <summary>SPIR-V: the table's set, its samplers at binding 0 and its textures at 1. HLSL's table is t0 and s0 of space 1.</summary>
     public uint BindlessSet { get; init; } = 3;
     public bool DebugNames { get; init; }
     public bool DepthOnly { get; init; }
@@ -85,9 +87,9 @@ public sealed class ShaderOutput
 public sealed record ShaderAttribute(string Name, ShaderType Type, uint Location);
 public sealed record ShaderField(string Name, ShaderType Type, uint Count, uint Offset, float[]? Defaults);
 public sealed record ShaderBlock(string Name, uint Slot, uint Size, ShaderField[] Fields);
-/// <summary>A texture, or a table of them when Bindless: then Slot is the table's number.</summary>
+/// <summary>A texture at its slot, or the table's textures or samplers (Type Sampler) when Bindless: then Slot is 0.</summary>
 public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type, bool Bindless = false);
-/// <summary>A storage buffer of a type's values, or of a struct's when Type is Void; Stride and offsets under std430.</summary>
+/// <summary>A storage buffer at a storage slot (0 to 7), of a type's values or of a struct's when Type is Void; Stride and offsets under std430. Bindless is always false.</summary>
 public sealed record ShaderBuffer(string Name, uint Slot, bool Writable, bool Bindless, ShaderType Type, uint Stride, string StructName, ShaderField[] Fields);
 public sealed record ShaderImage(string Name, uint Slot, ShaderType Type, ShaderImageFormat Format);
 /// <summary>How many threads a group of a compute, task or mesh stage is.</summary>

@@ -54,6 +54,9 @@ pub const Type = enum {
     image2d,
     image3d,
     image2d_array,
+    /// The table's samplers, `sampler samplers[];`, which a texture of the
+    /// table is sampled with: `sample(texture2d(pictures[i], samplers[j]), uv)`.
+    sampler,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -86,6 +89,7 @@ pub const Type = enum {
             .image2d => "image2D",
             .image3d => "image3D",
             .image2d_array => "image2DArray",
+            .sampler => "sampler",
         };
     }
 
@@ -115,6 +119,7 @@ pub const Type = enum {
             .image2d => "RWTexture2D",
             .image3d => "RWTexture3D",
             .image2d_array => "RWTexture2DArray",
+            .sampler => "SamplerState",
         };
     }
 

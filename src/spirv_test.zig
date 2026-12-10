@@ -33,6 +33,13 @@ fn compileSpirv(source: []const u8, options: shader.Options) !shader.Module {
     };
 }
 
+fn modern(name: []const u8) []const u8 {
+    for (corpus.modern) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) return entry.source;
+    }
+    unreachable;
+}
+
 fn named(options: shader.Options) shader.Options {
     var with = options;
     with.debug_names = true;
@@ -291,6 +298,38 @@ test "the two set numbers are the layout's, and nothing else moves" {
     try expectDecoration(vertex, "second", .descriptor_set, 7);
     try expectDecoration(vertex, "second", .binding, 3);
     try testing.expectEqual(@as(u32, 3), module.binding.uniform_set);
+}
+
+test "buffers and images are the storage set, and the table set 3: samplers at 0, textures at 1" {
+    var particles = try compileSpirv(modern("particles"), named(spirv_only));
+    defer particles.deinit();
+    const compute: Reader = .{ .words = particles.output(.spirv_vulkan).words.compute };
+    // A readonly buffer is storage too, at its own slot.
+    try expectDecoration(compute, "particles", .descriptor_set, 2);
+    try expectDecoration(compute, "particles", .binding, 0);
+    try expectDecoration(compute, "forces", .descriptor_set, 2);
+    try expectDecoration(compute, "forces", .binding, 1);
+
+    var images = try compileSpirv(modern("images"), named(spirv_only));
+    defer images.deinit();
+    const shading: Reader = .{ .words = images.output(.spirv_vulkan).words.compute };
+    // Images come after the eight buffers.
+    try expectDecoration(shading, "shaded", .descriptor_set, 2);
+    try expectDecoration(shading, "shaded", .binding, 8);
+    try expectDecoration(shading, "layers", .binding, 11);
+
+    var tables = try compileSpirv(modern("bindless"), named(spirv_only));
+    defer tables.deinit();
+    const fragment: Reader = .{ .words = tables.output(.spirv_vulkan).words.fragment };
+    try expectDecoration(fragment, "samplers", .descriptor_set, 3);
+    try expectDecoration(fragment, "samplers", .binding, 0);
+    try expectDecoration(fragment, "pictures", .descriptor_set, 3);
+    try expectDecoration(fragment, "pictures", .binding, 1);
+    try expectDecoration(fragment, "materials", .descriptor_set, 2);
+    try expectDecoration(fragment, "materials", .binding, 0);
+    // The texture and the sampler are combined where they are sampled.
+    try testing.expectEqual(@as(usize, 1), fragment.count(.type_sampler));
+    try testing.expectEqual(@as(usize, 1), fragment.count(.sampled_image));
 }
 
 test "every field of every block has the offset the checker computed" {

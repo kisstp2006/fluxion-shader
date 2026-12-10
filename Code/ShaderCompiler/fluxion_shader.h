@@ -79,7 +79,7 @@ typedef enum fx_shader_target {
     FX_SHADER_HLSL_50 = 2,      /* Direct3D 11: shader model 5.0 */
     FX_SHADER_SPIRV_VULKAN = 3, /* Vulkan: SPIR-V 1.0, or 1.5 for anything newer; one module per stage */
     FX_SHADER_HLSL_66 = 4,      /* Direct3D 12: shader model 6.6, the text DXC compiles */
-    FX_SHADER_DXIL = 5,         /* Direct3D 12: HLSL 6.6 compiled and signed by DXC, on Windows */
+    FX_SHADER_DXIL = 5,         /* Direct3D 12: that HLSL compiled for shader model 6.5 and signed by DXC, on Windows */
     FX_SHADER_TARGET_COUNT = 6
 } fx_shader_target;
 #define FX_SHADER_TARGET_BIT(target) (1u << (target))
@@ -109,6 +109,7 @@ typedef enum fx_shader_type {
     FX_SHADER_TEXTURE2D, FX_SHADER_TEXTURE2D_SHADOW, FX_SHADER_TEXTURE3D,
     FX_SHADER_TEXTURE2D_ARRAY, FX_SHADER_TEXTURE_CUBE,
     FX_SHADER_IMAGE2D, FX_SHADER_IMAGE3D, FX_SHADER_IMAGE2D_ARRAY,
+    FX_SHADER_SAMPLER, /* the table's samplers, `sampler samplers[];` */
     FX_SHADER_TYPE_COUNT
 } fx_shader_type;
 
@@ -133,10 +134,11 @@ typedef struct fx_shader_options {
     uint32_t debug_names;
     /* The fragment stage gives no colour, only depth: a shadow map, a prepass. */
     uint32_t depth_only;
-    /* SPIR-V: the set of every writable buffer and image (2) - a readonly
-       buffer is in texture_set. SPIR-V and HLSL: table n's set or register
-       space is bindless_set + n (3), at binding 0; everything else of HLSL's
-       is in space 0. */
+    /* SPIR-V: the set of every buffer, readonly or writable, at binding =
+       slot (0 to 7), and of every image, at binding 8 + slot (2). The
+       table's set (3): its samplers at binding 0, its textures at binding 1.
+       HLSL: buffer slot n is u<n>, image slot n u<8+n>, the table t0 and s0
+       of space 1; everything else is in space 0. */
     uint32_t storage_set;
     uint32_t bindless_set;
     /* DXIL: the folder dxcompiler.dll and dxil.dll are in, UTF-8; null for
@@ -201,17 +203,17 @@ typedef struct fx_shader_block {
 
 typedef struct fx_shader_texture {
     fx_shader_string name;
-    uint32_t slot;     /* a table's number, when `bindless` */
-    uint32_t type;     /* one of the FX_SHADER_TEXTURE* types */
-    uint32_t bindless; /* `texture2d materials[] : 0;`: a table of them */
+    uint32_t slot;     /* 0 for the table's */
+    uint32_t type;     /* one of the FX_SHADER_TEXTURE* types, or FX_SHADER_SAMPLER */
+    uint32_t bindless; /* `texture2d pictures[];`, `sampler samplers[];`: the table's */
 } fx_shader_texture;
 
 /* A storage buffer: of a type's values, or of a struct's. */
 typedef struct fx_shader_buffer {
     fx_shader_string name;
-    uint32_t slot;                /* a table's number, when `bindless` */
+    uint32_t slot;                /* 0 to 7, of the storage slots */
     uint32_t writable;            /* 0 for a `readonly buffer` */
-    uint32_t bindless;            /* `readonly buffer Mesh meshes[] : 0;`: a table of them */
+    uint32_t bindless;            /* always 0: the table holds textures and samplers */
     uint32_t type;                /* the element's; FX_SHADER_VOID when it is a struct */
     uint32_t stride;              /* bytes from one element to the next, under std430 */
     fx_shader_string struct_name; /* empty unless it is a struct */

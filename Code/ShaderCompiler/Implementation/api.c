@@ -141,13 +141,13 @@ static const void *emit_stage(Ctx *c, const Program *p, const fx_shader_options 
     }
     case FX_SHADER_DXIL:
         text->n = 0;
-        emit_hlsl(p, stage, 66, options->bindless_set, text);
+        emit_hlsl(p, stage, 66, text);
         *kind = FX_SHADER_OUTPUT_BYTES;
         out = oom(c) ? 0 : emit_dxil(c, text->p, text->n, stage, options->dxc_directory, n, &reason);
         break;
     default: {
         text->n = 0;
-        if (t == FX_SHADER_HLSL_50 || t == FX_SHADER_HLSL_66) emit_hlsl(p, stage, t == FX_SHADER_HLSL_66 ? 66 : 50, options->bindless_set, text);
+        if (t == FX_SHADER_HLSL_50 || t == FX_SHADER_HLSL_66) emit_hlsl(p, stage, t == FX_SHADER_HLSL_66 ? 66 : 50, text);
         else emit_glsl(p, stage, t == FX_SHADER_GLSL_ES_300, text);
         fx_shader_string s = kept(c->keep, text->p, text->n);
         *kind = FX_SHADER_OUTPUT_TEXT;

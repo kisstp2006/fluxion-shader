@@ -15,12 +15,12 @@ enum {
     OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, OP_MEMORY_MODEL = 14, OP_ENTRY_POINT = 15, OP_EXECUTION_MODE = 16,
     OP_CAPABILITY = 17, OP_NAME = 5, OP_MEMBER_NAME = 6,
     OP_TYPE_VOID = 19, OP_TYPE_BOOL, OP_TYPE_INT, OP_TYPE_FLOAT, OP_TYPE_VECTOR, OP_TYPE_MATRIX, OP_TYPE_IMAGE,
-    OP_TYPE_SAMPLED_IMAGE = 27, OP_TYPE_ARRAY = 28, OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_TYPE_FUNCTION = 33,
+    OP_TYPE_SAMPLER, OP_TYPE_SAMPLED_IMAGE, OP_TYPE_ARRAY = 28, OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_TYPE_FUNCTION = 33,
     OP_CONSTANT_TRUE = 41, OP_CONSTANT_FALSE, OP_CONSTANT, OP_CONSTANT_COMPOSITE,
     OP_FUNCTION = 54, OP_FUNCTION_PARAMETER, OP_FUNCTION_END, OP_FUNCTION_CALL,
     OP_VARIABLE = 59, OP_LOAD = 61, OP_STORE = 62, OP_ACCESS_CHAIN = 65, OP_DECORATE = 71, OP_MEMBER_DECORATE = 72,
     OP_VECTOR_SHUFFLE = 79, OP_COMPOSITE_CONSTRUCT, OP_COMPOSITE_EXTRACT, OP_COMPOSITE_INSERT,
-    OP_SAMPLE_IMPLICIT = 87, OP_SAMPLE_EXPLICIT = 88, OP_SAMPLE_DREF_EXPLICIT = 90, OP_IMAGE_FETCH = 95, OP_IMAGE = 100,
+    OP_SAMPLED_IMAGE = 86, OP_SAMPLE_IMPLICIT = 87, OP_SAMPLE_EXPLICIT = 88, OP_SAMPLE_DREF_EXPLICIT = 90, OP_IMAGE_FETCH = 95, OP_IMAGE = 100,
     OP_IMAGE_QUERY_SIZE_LOD = 103, OP_CONVERT_F_TO_U = 109, OP_CONVERT_F_TO_S, OP_CONVERT_S_TO_F, OP_CONVERT_U_TO_F,
     OP_BITCAST = 124, OP_F_SUB = 131, OP_F_MUL = 133, OP_F_DIV = 136,
     OP_VECTOR_TIMES_SCALAR = 142, OP_MATRIX_TIMES_SCALAR, OP_VECTOR_TIMES_MATRIX, OP_MATRIX_TIMES_VECTOR, OP_MATRIX_TIMES_MATRIX,
@@ -121,7 +121,7 @@ struct Spirv {
     uint8_t *function_state;
     bool *constant_active, *constant_seen;
     uint32_t position_var, target_var, vertex_index_var, instance_index_var, frag_coord_var, front_facing_var, frag_depth_var;
-    uint32_t *buffer_vars, *buffer_elements, *buffer_blocks, *image_vars, *shared_vars;
+    uint32_t *buffer_vars, *buffer_elements, *image_vars, *shared_vars;
     uint32_t payload_var, indices_var, cull_var, group_vars[GROUP_INPUTS];
     Vec interface, function_order, vars, code, locals;
     uint32_t depth;
@@ -276,6 +276,7 @@ static uint32_t type_id(X *x, int ty) {
     case T_INT: id = INTERN(OP_TYPE_INT, 32, 1); break;
     case T_UINT: id = INTERN(OP_TYPE_INT, 32, 0); break;
     case T_FLOAT: id = INTERN(OP_TYPE_FLOAT, 32); break;
+    case T_SAMPLER: id = intern(x, OP_TYPE_SAMPLER, 0, 0); break;
     default:
         if (ty_matrix(ty)) {
             inner = type_id(x, ty_vector_of(T_FLOAT, ty_dimension(ty)));
@@ -389,7 +390,8 @@ static uint32_t storage_image_type(X *x, const Global *image) {
 }
 
 /* A buffer: a Block of one runtime array of its elements, at the stride
-   `check` laid them out at; a table, a runtime array of such blocks. */
+   `check` laid them out at, in the storage set at its slot - readonly or
+   writable, as the rhi binds every buffer as storage. */
 static void declare_buffer(X *x, uint32_t index) {
     const Program *p = x->p;
     const Global *b = &p->buffers[index];
@@ -419,21 +421,11 @@ static void declare_buffer(X *x, uint32_t index) {
     decorate_member(x, block, 0, D_OFFSET, 0, true);
     if (!b->writable) decorate_member(x, block, 0, D_NON_WRITABLE, 0, false);
     if (b->ty != T_STRUCT) matrix_layout(x, block, 0, b->ty);
-    uint32_t held = block;
-    if (b->bindless) {
-        needs(x, CAP_RUNTIME_ARRAY);
-        needs(x, CAP_NON_UNIFORM);
-        needs(x, CAP_STORAGE_NON_UNIFORM);
-        held = new_id(x);
-        EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, held, block);
-    }
-    uint32_t v = global_variable(x, SC_STORAGE_BUFFER, held);
-    if (b->bindless) bind_at(x, v, x->sets.bindless + b->slot, 0);
-    else bind_at(x, v, b->writable ? x->sets.storage : x->sets.texture, b->slot);
+    uint32_t v = global_variable(x, SC_STORAGE_BUFFER, block);
+    bind_at(x, v, x->sets.storage, b->slot);
     if (x->names) name_of(x, v, b->name);
     x->buffer_vars[index] = v;
     x->buffer_elements[index] = element;
-    x->buffer_blocks[index] = block;
 }
 
 /* The payload a task stage hands its mesh stage: a struct of what the source
@@ -598,24 +590,29 @@ static void declare_resources(X *x) {
     }
     for (uint32_t i = 0; i < p->ntextures; i++) {
         const Global *texture = &p->textures[i];
-        uint32_t t = type_id(x, texture->ty);
+        uint32_t v;
         if (texture->bindless) {
+            /* The table: its textures as images and its samplers apart, each
+               a runtime array at its binding of the table's set. */
             needs(x, CAP_RUNTIME_ARRAY);
             needs(x, CAP_NON_UNIFORM);
             needs(x, CAP_SAMPLED_NON_UNIFORM);
+            bool sampler = texture->ty == T_SAMPLER;
             uint32_t table = new_id(x);
-            EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, table, t);
-            t = table;
+            EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, table, sampler ? type_id(x, T_SAMPLER) : image_type(x, texture->ty));
+            v = global_variable(x, SC_UNIFORM_CONSTANT, table);
+            bind_at(x, v, x->sets.bindless, sampler ? TABLE_SAMPLER_BINDING : TABLE_TEXTURE_BINDING);
+        } else {
+            v = global_variable(x, SC_UNIFORM_CONSTANT, type_id(x, texture->ty));
+            bind_at(x, v, x->sets.texture, texture->slot);
         }
-        uint32_t v = x->texture_vars[i] = global_variable(x, SC_UNIFORM_CONSTANT, t);
-        DECORATE(v, D_DESCRIPTOR_SET, texture->bindless ? x->sets.bindless + texture->slot : x->sets.texture);
-        DECORATE(v, D_BINDING, texture->bindless ? 0 : texture->slot);
+        x->texture_vars[i] = v;
         if (x->names) name_of(x, v, texture->name);
     }
     for (uint32_t i = 0; i < p->nbuffers; i++) declare_buffer(x, i);
     for (uint32_t i = 0; i < p->nimages; i++) {
         uint32_t v = x->image_vars[i] = global_variable(x, SC_UNIFORM_CONSTANT, storage_image_type(x, &p->images[i]));
-        bind_at(x, v, x->sets.storage, p->images[i].slot);
+        bind_at(x, v, x->sets.storage, IMAGE_BINDING_BASE + p->images[i].slot);
         if (x->names) name_of(x, v, p->images[i].name);
     }
     if (stage_has_group(x->stage))
@@ -912,15 +909,6 @@ static uint32_t pointer_of(X *x, const Expr *e, int *ty) {
     if (e->kind != E_INDEX) return 0;
     const Expr *base = e->x;
     Value zero = const_int(x, 0);
-    if (base->kind == E_INDEX) {
-        /* An element of a buffer out of a table. */
-        uint32_t index = base->x->a;
-        const Global *b = &p->buffers[index];
-        Value table = evaluate(x, base->y), which = evaluate(x, e->y);
-        *ty = b->ty;
-        uint32_t element = b->ty == T_STRUCT ? x->buffer_elements[index] : type_id(x, b->ty);
-        return non_uniform(x, CHAIN(SC_STORAGE_BUFFER, element, x->buffer_vars[index], table.id, zero.id, which.id));
-    }
     if (base->kind != E_NAME) return 0;
     uint32_t variable, class = SC_OUTPUT;
     Value member = zero;
@@ -980,14 +968,24 @@ static void image_write(X *x, uint32_t index, Value at, Value v) {
     EMIT(&x->code, OP_IMAGE_WRITE, image, at.id, texel);
 }
 
-/* A texture out of a table: its combined image and sampler, non-uniform. */
+/* A texture or a sampler out of the table, non-uniform: a texture as the
+   image alone, which a sampler of the table combines with to be sampled. */
 static Value table_texture(X *x, const Expr *e) {
     uint32_t index = e->x->a;
     int ty = x->p->textures[index].ty;
+    uint32_t type = ty == T_SAMPLER ? type_id(x, T_SAMPLER) : image_type(x, ty);
     Value which = evaluate(x, e->y);
-    uint32_t pointer = non_uniform(x, CHAIN(SC_UNIFORM_CONSTANT, type_id(x, ty), x->texture_vars[index], which.id));
-    uint32_t loaded = non_uniform(x, RESULT(&x->code, OP_LOAD, type_id(x, ty), pointer));
+    uint32_t pointer = non_uniform(x, CHAIN(SC_UNIFORM_CONSTANT, type, x->texture_vars[index], which.id));
+    uint32_t loaded = non_uniform(x, RESULT(&x->code, OP_LOAD, type, pointer));
     return (Value){ loaded, (uint8_t)ty, KNOWN_NONE, { 0 } };
+}
+
+/* `texture2d(pictures[i], samplers[j])`: a texture of the table and one of
+   its samplers, combined to be sampled. */
+static Value combined(X *x, int ty, Expr *const *args) {
+    Value image = evaluate(x, args[0]), sampler = evaluate(x, args[1]);
+    uint32_t id = non_uniform(x, RESULT(&x->code, OP_SAMPLED_IMAGE, type_id(x, ty), image.id, sampler.id));
+    return (Value){ id, (uint8_t)ty, KNOWN_NONE, { 0 } };
 }
 
 static Value element_value(X *x, const Expr *e) {
@@ -1114,8 +1112,11 @@ static Value extended(X *x, int ty, uint32_t inst, const uint32_t *ops, uint32_t
     return emit_value(x, OP_EXT_INST, ty, words, n + 2);
 }
 
-/* The image out of a texture's combined image and sampler. */
+/* The image out of a texture's combined image and sampler; a texture of the
+   table is one already. */
 static uint32_t image_of(X *x, const Expr *texture) {
+    texture = texture_part(texture);
+    if (texture->kind == E_INDEX) return evaluate(x, texture).id;
     Value combined = evaluate(x, texture);
     uint32_t t = image_type(x, texture->ty);
     return RESULT(&x->code, OP_IMAGE, t, combined.id);
@@ -1191,15 +1192,7 @@ static Value new_builtin(X *x, const Expr *e) {
         return nothing;
     }
     switch (which) {
-    case B_BUFFER_LENGTH: {
-        const Expr *arg = args[0];
-        uint32_t index = base_name(arg)->a, block = x->buffer_vars[index];
-        if (arg->kind == E_INDEX) {
-            Value table = evaluate(x, arg->y);
-            block = non_uniform(x, CHAIN(SC_STORAGE_BUFFER, x->buffer_blocks[index], block, table.id));
-        }
-        return VALUE(OP_ARRAY_LENGTH, T_UINT, block, 0);
-    }
+    case B_BUFFER_LENGTH: return VALUE(OP_ARRAY_LENGTH, T_UINT, x->buffer_vars[args[0]->a], 0);
     case B_IMAGE_SIZE:
         needs(x, CAP_IMAGE_QUERY);
         return VALUE(OP_IMAGE_QUERY_SIZE, e->ty, image_loaded(x, args[0]->a));
@@ -1318,6 +1311,7 @@ static Value evaluate(X *x, const Expr *e) {
         return uniform_field(x, e->x->a, e->x->b, &which);
     }
     case E_CALL:
+        if (combined_texture(e)) return combined(x, (int)e->a, e->args);
         if (e->call == CALL_CONSTRUCT) return construct(x, (int)e->a, e->args, e->nargs);
         if (e->call == CALL_BUILTIN) return builtin_call(x, e);
         {
@@ -1642,7 +1636,7 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
         x->table = arena_alloc(a, size * sizeof(Slot));
         x->mask = size - 1;
         uint32_t words = p->nattributes + p->nvaryings + p->nblocks + p->ntextures + p->nfunctions * 2 + p->nprivates;
-        words += p->nbuffers * 3 + p->nimages + p->nshared;
+        words += p->nbuffers * 2 + p->nimages + p->nshared;
         uint32_t *all = arena_alloc(a, (words + 1) * 4);
         x->function_state = arena_alloc(a, p->nfunctions + 2 * p->nconstants + 1);
         if (!x->table || !all || !x->function_state) return 0;
@@ -1654,7 +1648,6 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
         x->private_vars = all, all += p->nprivates;
         x->buffer_vars = all, all += p->nbuffers;
         x->buffer_elements = all, all += p->nbuffers;
-        x->buffer_blocks = all, all += p->nbuffers;
         x->image_vars = all, all += p->nimages;
         x->shared_vars = all;
         x->constant_active = (bool *)x->function_state + p->nfunctions;

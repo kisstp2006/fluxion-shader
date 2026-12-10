@@ -21,6 +21,7 @@ typedef struct S {
     bool constant;             /* a constant's value is being read */
     const Expr *whole;         /* the call that is a whole statement, or a declaration's or an `=`'s whole value */
     const Expr *statement;     /* the call that is a whole statement */
+    const Expr *read_texture;  /* the first argument of the builtin being read: where a combined texture may be */
     uint32_t function;         /* the function being read, when `where` says one is */
     uint8_t *needs;            /* per function, a bit per NEED_* */
     uint32_t *needs_at;        /* per function and need, where it was first */
@@ -235,8 +236,8 @@ static bool buffer_value(S *s, int ty, uint32_t offset, const char *what) {
 }
 
 /* std430: each field at a multiple of its alignment, the struct a multiple
-   of the largest - the offsets SPIR-V is told, and the padding the HLSL
-   struct is given to agree. */
+   of the largest - the offsets SPIR-V is told, and those HLSL reads its raw
+   buffers at. */
 static void lay_out_struct(S *s, Struct *st) {
     uint32_t offset = 0, align = 4;
     if (!st->nfields) R(st->offset, "`%S` has no fields", st->name);
@@ -259,31 +260,49 @@ static void lay_out_struct(S *s, Struct *st) {
     st->size = align_up(offset, align);
 }
 
-/* Slots: a texture and a readonly buffer are read through one set of them
-   (HLSL's `t`), a writable buffer and an image are written through another
-   (its `u`), and each table is a set of its own. */
+/* Slots: a buffer, readonly or not, is bound as storage, to one of eight
+   slots; an image to one of four, bound after them. */
 static void resource_slots(S *s) {
     const Program *p = s->p;
     for (uint32_t i = 0; i < p->nbuffers; i++) {
         const Global *b = &p->buffers[i];
-        bool taken = false;
-        for (uint32_t j = 0; j < p->ntextures && !taken; j++)
-            taken = p->textures[j].slot == b->slot && p->textures[j].bindless == b->bindless && (b->bindless || !b->writable);
-        for (uint32_t j = 0; j < i && !taken; j++)
-            taken = p->buffers[j].slot == b->slot && p->buffers[j].bindless == b->bindless && (b->bindless || p->buffers[j].writable == b->writable);
-        if (!taken) continue;
-        if (b->bindless) R(b->offset, "two tables are table %u", b->slot);
-        else if (b->writable) R(b->offset, "two writable buffers share slot %u", b->slot);
-        else R(b->offset, "slot %u is taken: a texture and a readonly buffer are read through the same slots", b->slot);
+        if (b->slot >= STORAGE_BUFFER_SLOTS) {
+            R(b->offset, "a buffer's slot is 0 to %u: there are %u storage slots, and the images' come after them", STORAGE_BUFFER_SLOTS - 1, STORAGE_BUFFER_SLOTS);
+            continue;
+        }
+        for (uint32_t j = 0; j < i; j++)
+            if (p->buffers[j].slot == b->slot) {
+                R(b->offset, "two buffers share slot %u: a readonly and a writable one are both bound as storage", b->slot);
+                break;
+            }
     }
     for (uint32_t i = 0; i < p->nimages; i++) {
         const Global *image = &p->images[i];
-        bool taken = false;
-        for (uint32_t j = 0; j < p->nbuffers && !taken; j++)
-            taken = p->buffers[j].slot == image->slot && p->buffers[j].writable && !p->buffers[j].bindless;
-        for (uint32_t j = 0; j < i && !taken; j++) taken = p->images[j].slot == image->slot;
-        if (taken) R(image->offset, "slot %u is taken: a writable buffer and an image are written through the same slots", image->slot);
+        if (image->slot >= IMAGE_SLOTS) {
+            R(image->offset, "an image's slot is 0 to %u", IMAGE_SLOTS - 1);
+            continue;
+        }
+        for (uint32_t j = 0; j < i; j++)
+            if (p->images[j].slot == image->slot) {
+                R(image->offset, "two images share slot %u", image->slot);
+                break;
+            }
     }
+}
+
+/* The table, which a shader declares a part of at most once each: its
+   textures, of one type, and its samplers. */
+static void table_parts(S *s, const Global *t, uint32_t i) {
+    const Program *p = s->p;
+    bool sampler = t->ty == T_SAMPLER;
+    use(s, USES_BINDLESS, t->offset);
+    if (t->ty == T_TEXTURE2D_SHADOW)
+        R(t->offset, "the table's textures are read with `sample`, `sample_level`, `sample_bias` and `texel_fetch`; a texture2d_shadow is bound to a slot of its own");
+    for (uint32_t j = 0; j < i; j++)
+        if (p->textures[j].bindless && (p->textures[j].ty == T_SAMPLER) == sampler) {
+            R(t->offset, "`%S` is a second array of the table's %s; a shader declares one, as the table is one range of them", t->name, sampler ? "samplers" : "textures");
+            return;
+        }
 }
 
 static void clash(S *s, const uint32_t *slot, size_t stride, uint32_t i, uint32_t offset, const char *what) {
@@ -306,7 +325,7 @@ static void check_declarations(S *s) {
         Global *a = &p->attributes[i];
         declare_global(s, &seen, a->name, a->offset);
         clash(s, &p->attributes[0].slot, sizeof(Global), i, a->offset, "attributes");
-        if (ty_texture(a->ty) || a->ty == T_BOOL || a->ty == T_VOID) R(a->offset, "an attribute cannot be %s", G(a->ty));
+        if (ty_bound(a->ty) || a->ty == T_BOOL || a->ty == T_VOID) R(a->offset, "an attribute cannot be %s", G(a->ty));
     }
     for (uint32_t i = 0; i < p->nvaryings; i++) {
         Global *v = &p->varyings[i];
@@ -317,18 +336,20 @@ static void check_declarations(S *s) {
     for (uint32_t i = 0; i < p->ntextures; i++) {
         Global *t = &p->textures[i];
         declare_global(s, &seen, t->name, t->offset);
-        if (t->bindless) use(s, USES_BINDLESS, t->offset);
+        if (t->bindless) {
+            table_parts(s, t, i);
+            continue;
+        }
         for (uint32_t j = 0; j < i; j++)
-            if (p->textures[j].bindless == t->bindless && p->textures[j].slot == t->slot) {
-                if (t->bindless) R(t->offset, "two tables are table %u", t->slot);
-                else R(t->offset, "two textures share slot %u", t->slot);
+            if (!p->textures[j].bindless && p->textures[j].slot == t->slot) {
+                R(t->offset, "two textures share slot %u", t->slot);
                 break;
             }
     }
     for (uint32_t i = 0; i < p->nconstants; i++) {
         Constant *k = &p->constants[i];
         declare_global(s, &seen, k->name, k->offset);
-        if (ty_texture(k->ty)) R(k->offset, "a texture is not a constant");
+        if (ty_bound(k->ty)) R(k->offset, ty_texture(k->ty) ? "a texture is not a constant" : "a sampler is not a constant");
     }
     for (uint32_t i = 0; i < p->nprivates; i++) {
         Global *v = &p->privates[i];
@@ -338,8 +359,10 @@ static void check_declarations(S *s) {
     for (uint32_t i = 0; i < p->nfunctions; i++) {
         Function *f = &p->functions[i];
         declare_global(s, &seen, f->name, f->offset);
+        if (f->returns == T_SAMPLER) R(f->offset, "a sampler is read as part of a texture, `texture2d(pictures[i], samplers[j])`, and a function does not return one");
         for (uint32_t j = 0; j < f->nparams; j++) {
             check_name(s, f->params[j].name, f->params[j].offset);
+            if (f->params[j].ty == T_SAMPLER) R(f->params[j].offset, "a sampler is read as part of a texture, `texture2d(pictures[i], samplers[j])`, and is not passed in");
             for (uint32_t k = 0; k < j; k++)
                 if (str_eq(f->params[k].name, f->params[j].name)) {
                     R(f->params[j].offset, "`%S` is already a parameter of `%S`", f->params[j].name, f->name);
@@ -361,10 +384,9 @@ static void check_declarations(S *s) {
         Global *b = &p->buffers[i];
         declare_global(s, &seen, b->name, b->offset);
         use(s, USES_BUFFER, b->offset);
-        if (b->bindless) use(s, USES_BINDLESS, b->offset);
         if (b->ty == T_STRUCT || !buffer_value(s, b->ty, b->offset, "a buffer")) continue;
         if (ty_components(b->ty) == 3)
-            R(b->offset, "each %s of a buffer is sixteen bytes from the next in SPIR-V and twelve in HLSL; use a %s, or a struct", G(b->ty), G(ty_vector_of(ty_base(b->ty), 4)));
+            R(b->offset, "each %s of a buffer is sixteen bytes from the next under std430, not the twelve of an array of them on the CPU; use a %s, or a struct", G(b->ty), G(ty_vector_of(ty_base(b->ty), 4)));
     }
     for (uint32_t i = 0; i < p->nimages; i++) {
         declare_global(s, &seen, p->images[i].name, p->images[i].offset);
@@ -505,7 +527,6 @@ static int new_name(S *s, Expr *e) {
             e->bind = BIND_BUFFER, e->a = i;
             s->used_buffers[i] = true;
             if (s->constant) return R(e->offset, "a constant is worked out before the shader runs, and `%S` is not known then", t), T_VOID;
-            if (p->buffers[i].bindless && !s->indexing) return R(e->offset, "`%S` is a table of buffers; one is chosen by its index: `%S[i]`", t, t), T_VOID;
             return T_BUFFER;
         }
     for (uint32_t i = 0; i < p->nimages; i++)
@@ -582,7 +603,8 @@ static int name_expr(S *s, Expr *e) {
         if (str_eq(p->textures[i].name, t)) {
             s->used_textures[i] = true;
             e->bind = BIND_TEXTURE, e->a = i;
-            if (p->textures[i].bindless && !s->indexing) return R(e->offset, "`%S` is a table of textures; one is chosen by its index: `%S[i]`", t, t), T_VOID;
+            if (p->textures[i].bindless && !s->indexing)
+                return R(e->offset, "`%S` is the table's %s; one is chosen by its index: `%S[i]`", t, p->textures[i].ty == T_SAMPLER ? "samplers" : "textures", t), T_VOID;
             return p->textures[i].ty;
         }
     int found = new_name(s, e);
@@ -662,10 +684,9 @@ static int element_expr(S *s, Expr *e) {
 
     int element = -1;
     uint32_t count = 0; /* how many there are, when it is known */
-    if (x->kind == E_INDEX && base == T_BUFFER) element = p->buffers[base_name(x)->a].ty;
-    else if (x->kind == E_NAME) {
+    if (x->kind == E_NAME) {
         switch (x->bind) {
-        case BIND_BUFFER: element = p->buffers[x->a].bindless ? T_BUFFER : p->buffers[x->a].ty; break;
+        case BIND_BUFFER: element = p->buffers[x->a].ty; break;
         case BIND_TEXTURE: if (p->textures[x->a].bindless) element = p->textures[x->a].ty; break;
         case BIND_SHARED: if ((count = p->shared[x->a].count) != 0) element = p->shared[x->a].ty; break;
         case BIND_PAYLOAD: if ((count = p->payload[x->a].count) != 0) element = p->payload[x->a].ty; break;
@@ -822,12 +843,22 @@ static int new_builtin(S *s, Expr *e, int which, const int *ty) {
     }
 }
 
+/* An element of the table's textures, or of its samplers. */
+static bool table_element(const Program *p, const Expr *x, bool sampler) {
+    if (x->kind != E_INDEX || x->x->kind != E_NAME || x->x->bind != BIND_TEXTURE) return false;
+    const Global *t = &p->textures[x->x->a];
+    return t->bindless && (t->ty == T_SAMPLER) == sampler;
+}
+
 static int builtin_call(S *s, Expr *e, int which) {
     const Builtin *f = &builtins[which];
     const char *name = f->name;
     Expr **args = e->args;
     uint32_t n = e->nargs;
+    const Expr *outer = s->read_texture;
+    s->read_texture = n ? args[0] : 0;
     for (uint32_t i = 0; i < n; i++) expression(s, args[i]);
+    s->read_texture = outer;
     if (n < f->min_args || n > f->max_args) {
         if (f->min_args == f->max_args) R(e->offset, "`%s` takes %u argument%s, and this passes %u", name, f->min_args, f->min_args == 1 ? "" : "s", n);
         else R(e->offset, "`%s` takes %u or %u arguments, and this passes %u", name, f->min_args, f->max_args, n);
@@ -844,6 +875,9 @@ static int builtin_call(S *s, Expr *e, int which) {
     switch (f->typing) {
     case TY_SAMPLE:
     case TY_SAMPLE_LEVEL:
+        if (table_element(s->p, args[0], false))
+            return R(args[0]->offset, "a texture of the table has no sampler of its own; `%s(%s(%S[i], samplers[j]), ...)` reads it with one of the table's", name,
+                     type_name[ty[0]], args[0]->x->text), T_VOID;
         if (ty[0] == T_TEXTURE2D_SHADOW) return R(args[0]->offset, "`%s` reads a texture2d, and a texture2d_shadow is read with `sample_compare`", name), T_VOID;
         if (ty[0] != T_TEXTURE2D && ty[0] != T_TEXTURE3D && ty[0] != T_TEXTURE2D_ARRAY && ty[0] != T_TEXTURE_CUBE)
             return R(args[0]->offset, "`%s` reads a texture, and this is %s", name, G(ty[0])), T_VOID;
@@ -894,6 +928,19 @@ static int builtin_call(S *s, Expr *e, int which) {
     }
 }
 
+/* `texture2d(pictures[i], samplers[j])`: a texture of the table read with one
+   of its samplers, as the texture a builtin reads and nowhere else. */
+static int combine(S *s, Expr *e, int ty) {
+    Expr **args = e->args;
+    const char *spelled = type_name[ty];
+    if (e->nargs != 2 || !table_element(s->p, args[0], false) || !table_element(s->p, args[1], true))
+        return R(e->offset, "a %s is made of a texture of the table and one of its samplers: `%s(pictures[i], samplers[j])`", spelled, spelled), T_VOID;
+    if (args[0]->ty == T_VOID || args[1]->ty == T_VOID) return T_VOID;
+    if (args[0]->ty != ty) return R(args[0]->offset, "the table's textures are %s, not %s", type_name[args[0]->ty], spelled), T_VOID;
+    if (s->read_texture != e) return R(e->offset, "a %s made of the table's is read where it is made: `sample(%s(pictures[i], samplers[j]), uv)`", spelled, spelled), T_VOID;
+    return ty;
+}
+
 /* `vec3(x, y, z)`, `float(i)`, and the rest. */
 static int construct(S *s, Expr *e, int ty) {
     Expr **args = e->args;
@@ -902,7 +949,8 @@ static int construct(S *s, Expr *e, int ty) {
     e->a = (uint32_t)ty;
     for (uint32_t i = 0; i < n; i++) expression(s, args[i]);
     if (ty_matrix(ty)) return R(e->offset, "there is no matrix literal: GLSL builds one from columns and HLSL from rows, and this library will not pick one for you. Pass it in a uniform block."), T_VOID;
-    if (ty_texture(ty) || ty == T_VOID) return R(e->offset, "a %s cannot be made out of anything", G(ty)), T_VOID;
+    if (ty_texture(ty) && n == 2) return combine(s, e, ty);
+    if (ty_bound(ty) || ty == T_VOID) return R(e->offset, "a %s cannot be made out of anything", G(ty)), T_VOID;
     for (uint32_t i = 0; i < n; i++)
         if (args[i]->ty == T_VOID) return T_VOID;
     if (ty_scalar(ty)) {
@@ -1030,7 +1078,7 @@ static void pop_scope(S *s) {
 }
 
 static void declare_statement(S *s, Declare *d, uint32_t offset) {
-    if (ty_texture(d->ty) || d->ty == T_VOID) R(offset, "a local cannot be %s", G(d->ty));
+    if (ty_bound(d->ty) || d->ty == T_VOID) R(offset, "a local cannot be %s", G(d->ty));
     if (d->value) coerce(s, d->value, d->ty, expression(s, d->value), "this value");
     declare_local(s, d->name, d->ty, offset);
 }
@@ -1065,7 +1113,7 @@ static void assignment(S *s, Assign *a, uint32_t offset) {
     s->writing = false;
     int value = expression(s, a->value);
     if (!is_assignable(s, a->target) || target == T_VOID) return;
-    if (target == T_STRUCT || target == T_BUFFER || ty_texture(target) || ty_image(target)) {
+    if (target == T_STRUCT || target == T_BUFFER || ty_bound(target) || ty_image(target)) {
         R(a->target->offset, "%s is not a value to assign; %s", G(target), target == T_STRUCT ? "a struct is written a field at a time" : "its elements are");
         return;
     }

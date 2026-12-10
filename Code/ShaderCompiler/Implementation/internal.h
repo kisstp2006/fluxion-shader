@@ -81,6 +81,7 @@ enum {
     T_IVEC2, T_IVEC3, T_IVEC4, T_UVEC2, T_UVEC3, T_UVEC4,
     T_TEXTURE2D, T_TEXTURE2D_SHADOW, T_TEXTURE3D, T_TEXTURE2D_ARRAY, T_TEXTURE_CUBE,
     T_IMAGE2D, T_IMAGE3D, T_IMAGE2D_ARRAY,
+    T_SAMPLER, /* the table's samplers, `sampler samplers[];`: picked apart from its textures */
     T_COUNT, /* the types the source names; what follows never has a value */
     T_STRUCT = T_COUNT, /* a buffer's element that is a struct: only its fields are read */
     T_BUFFER,           /* a buffer, by name or out of a table: only its elements are read */
@@ -97,6 +98,7 @@ bool ty_integer(int t);
 bool ty_any_vector(int t);
 bool ty_matrix(int t);
 bool ty_texture(int t);
+static inline bool ty_bound(int t) { return ty_texture(t) || t == T_SAMPLER; } /* bound, never a value */
 bool ty_image(int t);
 bool ty_numeric(int t);
 int ty_base(int t);        /* the scalar it is made of */
@@ -109,6 +111,22 @@ uint32_t ty_align_in_block(int t);
 uint32_t ty_align_in_buffer(int t); /* std430 */
 int ty_image_place(int t);          /* the ivec an image's texel is chosen by */
 static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
+
+/* Where Fluxion RHI binds what a shader reads and writes beside its blocks
+   and textures: eight storage buffer slots, readonly or not, then four image
+   slots after them (HLSL `u8` on, SPIR-V binding 8 on, in the storage set);
+   and one table of textures and samplers, picked by separate indices, in
+   HLSL space 1 (`t0` and `s0`) and the bindless set (samplers at binding 0,
+   textures at 1), since Direct3D 12's sampler heap holds 2048 samplers and a
+   sampler a texture does not scale. */
+enum {
+    STORAGE_BUFFER_SLOTS = 8,
+    IMAGE_SLOTS = 4,
+    IMAGE_BINDING_BASE = STORAGE_BUFFER_SLOTS,
+    TABLE_SPACE = 1,
+    TABLE_SAMPLER_BINDING = 0,
+    TABLE_TEXTURE_BINDING = 1
+};
 
 /* What a writable image holds, as the source spells it: the components it
    reads and writes, and how each target names it. */
@@ -247,7 +265,7 @@ typedef struct Global {
     uint8_t ty;           /* a buffer's element: a value's type, or T_STRUCT */
     uint8_t format;       /* an image's F_* */
     bool writable;        /* a buffer that is not `readonly` */
-    bool bindless;        /* `name[]`: a table of them, and `slot` which table */
+    bool bindless;        /* `name[]`: the table's textures or its samplers */
     uint32_t slot, offset;
     uint32_t count;       /* a shared or payload array's elements; 0 for one value */
     uint32_t structure;   /* a buffer's struct, when `ty` is T_STRUCT */
@@ -349,9 +367,14 @@ void text_body(E *e, Body b);
 void text_declarations(E *e, const char *constant, const char *private_); /* constants, then privates */
 void text_functions(E *e, bool reached_only);                              /* prototypes, then bodies */
 const Expr *base_name(const Expr *e); /* the name under fields and elements */
+/* `texture2d(pictures[i], samplers[j])`: a table's texture read with a table's sampler. */
+static inline bool combined_texture(const Expr *x) { return x->kind == E_CALL && x->call == CALL_CONSTRUCT && ty_texture((int)x->a) && x->nargs == 2; }
+/* The texture a builtin reads: of a combined one, its texture. */
+static inline const Expr *texture_part(const Expr *x) { return combined_texture(x) ? x->args[0] : x; }
+uint32_t buffer_stride(const Program *p, const Global *b); /* bytes from one element to the next, under std430 */
 
 void emit_glsl(const Program *p, int stage, bool es, Buf *out);
-void emit_hlsl(const Program *p, int stage, uint32_t model, uint32_t bindless_space, Buf *out);
+void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *out);
 /* One stage's words, or null with *reason when SPIR-V cannot say it. */
 typedef struct Spirv Spirv; /* what one compile keeps between stages */
 typedef struct SpirvSets { uint32_t uniform, texture, storage, bindless; } SpirvSets;

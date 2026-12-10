@@ -408,8 +408,9 @@ static bool block(P *p, Body *out) {
 /* `attribute vec2 corner : 0;`, `varying vec2 uv;`, `private vec4 coat;`,
    `texture2d atlas : 0;`: a keyword or a texture type, a type unless it was
    one, a name, and a slot for the first and the last. An image says what it
-   holds after its type, `image2d rgba16f lit : 0;`, and a texture may be a
-   table, `texture2d materials[] : 0;`. */
+   holds after its type, `image2d rgba16f lit : 0;`. The table's textures and
+   samplers have no slot, there being one table: `texture2d pictures[];`,
+   `sampler samplers[];`. */
 static bool global(P *p, Global *g, int texture_type, bool slot) {
     const Token *keyword = advance(p);
     memset(g, 0, sizeof *g);
@@ -426,10 +427,14 @@ static bool global(P *p, Global *g, int texture_type, bool slot) {
     const Token *name = expect(p, K_IDENTIFIER);
     TRY(name);
     g->name = text_of(p, name);
-    if (ty_texture(g->ty) && eat(p, K_L_BRACKET)) {
+    if (ty_bound(g->ty) && eat(p, K_L_BRACKET)) {
         TRY(expect(p, K_R_BRACKET));
         g->bindless = true;
+        if (is(p, K_COLON)) return FAIL(peek(p)->offset, "the table has no slot: a shader has one table, of textures and of samplers, and `%S[i]` picks from it", g->name), false;
+        return expect(p, K_SEMICOLON) != 0;
     }
+    if (g->ty == T_SAMPLER)
+        return FAIL(keyword->offset, "a sampler is the table's, `sampler %S[];`: a texture bound to a slot brings its own", g->name), false;
     if (slot) {
         TRY(expect(p, K_COLON));
         TRY(slot_number(p, &g->slot));
@@ -492,9 +497,8 @@ static bool structure(P *p, Struct *out) {
     return true;
 }
 
-/* `buffer Particle particles : 0;`, `readonly buffer uint indices : 1;`,
-   `readonly buffer Mesh meshes[] : 0;`: what it holds - a type, or a struct
-   declared above - a name, maybe a table, and a slot. */
+/* `buffer Particle particles : 0;`, `readonly buffer uint indices : 1;`:
+   what it holds - a type, or a struct declared above - a name and a slot. */
 static bool buffer(P *p, Global *g, const Vec *structs) {
     const Token *first = advance(p);
     memset(g, 0, sizeof *g);
@@ -518,10 +522,8 @@ static bool buffer(P *p, Global *g, const Vec *structs) {
     const Token *name = expect(p, K_IDENTIFIER);
     TRY(name);
     g->name = text_of(p, name);
-    if (eat(p, K_L_BRACKET)) {
-        TRY(expect(p, K_R_BRACKET));
-        g->bindless = true;
-    }
+    if (is(p, K_L_BRACKET))
+        return FAIL(peek(p)->offset, "a buffer is bound to a slot of its own, and the table holds textures and samplers: put the elements of many in one buffer"), false;
     TRY(expect(p, K_COLON));
     TRY(slot_number(p, &g->slot));
     return expect(p, K_SEMICOLON) != 0;
@@ -712,7 +714,7 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
             if (ty < 0) return FAIL(t->offset, "`%S` is not a type, and nothing else may start a declaration", word), false;
             /* `texture2d atlas : 0;` against `vec4 shade(...) { }`. */
             if (peek_at(p, 2)->kind == K_L_PAREN) PUSH_INTO(functions, Function, function(p, item_));
-            else if (ty_texture(ty)) PUSH_INTO(textures, Global, global(p, item_, ty, true));
+            else if (ty_bound(ty)) PUSH_INTO(textures, Global, global(p, item_, ty, true));
             else if (ty_image(ty)) PUSH_INTO(images, Global, global(p, item_, ty, true));
             else return FAIL(t->offset, "a value declared here has to be `const`, and anything else here has to be a function"), false;
             break;

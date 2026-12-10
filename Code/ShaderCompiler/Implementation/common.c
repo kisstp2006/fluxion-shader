@@ -82,19 +82,19 @@ const char *const type_name[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "texture2d", "texture2d_shadow", "texture3d", "texture2d_array", "texture_cube",
-    "image2d", "image3d", "image2d_array", "a struct", "a buffer",
+    "image2d", "image3d", "image2d_array", "sampler", "a struct", "a buffer",
 };
 const char *const type_glsl[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "sampler2D", "sampler2DShadow", "sampler3D", "sampler2DArray", "samplerCube",
-    "image2D", "image3D", "image2DArray", "a struct", "a buffer",
+    "image2D", "image3D", "image2DArray", "sampler", "a struct", "a buffer",
 };
 const char *const type_hlsl[T_ALL] = {
     "void", "bool", "int", "float", "float2", "float3", "float4", "float2x2", "float3x3", "float4x4", "uint",
     "int2", "int3", "int4", "uint2", "uint3", "uint4",
     "Texture2D", "Texture2D", "Texture3D", "Texture2DArray", "TextureCube",
-    "RWTexture2D", "RWTexture3D", "RWTexture2DArray", "a struct", "a buffer",
+    "RWTexture2D", "RWTexture3D", "RWTexture2DArray", "SamplerState", "a struct", "a buffer",
 };
 
 const char *const stage_name[STAGE_COUNT] = { "vertex", "fragment", "compute", "task", "mesh" };
@@ -187,6 +187,8 @@ uint32_t ty_align_in_block(int t) {
 uint32_t ty_align_in_buffer(int t) { return ty_align_in_block(t); }
 
 int ty_image_place(int t) { return t == T_IMAGE2D ? T_IVEC2 : T_IVEC3; }
+
+uint32_t buffer_stride(const Program *p, const Global *b) { return b->ty == T_STRUCT ? p->structs[b->structure].size : ty_size_in_block(b->ty); }
 
 /* ------------------------------------------------------------------ tokens */
 

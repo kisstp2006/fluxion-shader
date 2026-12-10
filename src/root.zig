@@ -247,6 +247,7 @@ pub fn compileWith(
         .volume = from.type == c.FX_SHADER_TEXTURE3D,
         .layered = from.type == c.FX_SHADER_TEXTURE2D_ARRAY,
         .bindless = from.bindless != 0,
+        .sampler = from.type == c.FX_SHADER_SAMPLER,
     };
     const buffers = try keep.alloc(Buffer, m.buffer_count);
     for (buffers, m.buffers[0..m.buffer_count]) |*b, from| {

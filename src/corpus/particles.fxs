@@ -13,7 +13,7 @@ uniform Step : 0 {
 }
 
 buffer Particle particles : 0;
-readonly buffer vec4 forces : 0;
+readonly buffer vec4 forces : 1;
 
 compute(64) {
     uint index = global_id.x;

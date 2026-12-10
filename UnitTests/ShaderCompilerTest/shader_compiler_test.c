@@ -212,7 +212,7 @@ static void compute(const char *source, size_t length, const char *dxc) {
     FX_CHECK(spirv->vertex == NULL && spirv->compute_length > 5 && ((const uint32_t *)spirv->compute)[1] == 0x00010500u);
     const fx_shader_output *hlsl = &m->outputs[FX_SHADER_HLSL_66];
     FX_CHECK(hlsl->kind == FX_SHADER_OUTPUT_TEXT && strstr(hlsl->compute, "[numthreads(64, 1, 1)]") != NULL);
-    FX_CHECK(strstr(m->outputs[FX_SHADER_HLSL_50].compute, "RWStructuredBuffer<Particle> particles : register(u0);") != NULL);
+    FX_CHECK(strstr(m->outputs[FX_SHADER_HLSL_50].compute, "RWByteAddressBuffer particles : register(u0);") != NULL);
     if (dxc) {
         const fx_shader_output *dxil = &m->outputs[FX_SHADER_DXIL];
         FX_CHECK(dxil->kind == FX_SHADER_OUTPUT_BYTES && dxil->compute_length > 4 && memcmp(dxil->compute, "DXBC", 4) == 0);

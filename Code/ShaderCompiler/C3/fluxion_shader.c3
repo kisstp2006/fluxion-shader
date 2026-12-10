@@ -133,7 +133,7 @@ struct Block
 	usz field_count;
 }
 
-<* A texture, or a table of them when `bindless`: then `slot` is the table's number. *>
+<* A texture at its slot, or the table's textures or samplers (type 25) when `bindless`: then `slot` is 0. *>
 struct Texture
 {
 	CString name;
@@ -142,7 +142,7 @@ struct Texture
 	uint bindless;
 }
 
-<* A storage buffer: of a type's values, or of a struct's when `type` is 0. *>
+<* A storage buffer at a storage slot (0 to 7): of a type's values, or of a struct's when `type` is 0. `bindless` is always 0. *>
 struct Buffer
 {
 	CString name;

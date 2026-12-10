@@ -172,20 +172,22 @@ pub const Texture = struct {
     volume: bool = false,
     /// A `texture2d_array`: what is bound there has layers.
     layered: bool = false,
-    /// `texture2d materials[] : 0;`: a table of textures, binding 0 of set
-    /// `bindless_set + slot`, indexed by the shader.
+    /// The table's: `texture2d pictures[];`, binding 1 of `bindless_set`,
+    /// or `sampler samplers[];`, binding 0, indexed by the shader.
     bindless: bool = false,
+    /// `sampler samplers[];`: the table's samplers, not a texture.
+    sampler: bool = false,
 };
 
 /// A storage buffer: an array of a type's values or of a struct's, as long
 /// as what is bound there.
 pub const Buffer = struct {
     name: []const u8,
-    /// Its slot, or its table's number when `bindless`.
+    /// Its storage slot, 0 to 7.
     slot: u32,
-    /// False for a `readonly buffer`, which is bound beside the textures.
+    /// False for a `readonly buffer`, which is bound as storage too.
     writable: bool,
-    /// `readonly buffer Mesh meshes[] : 0;`: a table of buffers.
+    /// Always false: the table holds textures and samplers.
     bindless: bool = false,
     /// The element's type, or null for a struct.
     ty: ?ast.Type,

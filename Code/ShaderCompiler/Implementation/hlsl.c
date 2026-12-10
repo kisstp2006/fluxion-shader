@@ -54,14 +54,15 @@ static bool uses_builtin(const Program *p, int which) {
     return false;
 }
 
-/* `register(t3)`, or a table's `register(t0, space4)`. */
-static void reg(Buf *w, char kind, const Global *g, uint32_t bindless_space) {
+/* `register(t3)`, `register(u9)` for an image (`first` is where its kind's
+   registers start), or the table's `register(t0, space1)`. */
+static void reg(Buf *w, char kind, const Global *g, uint32_t first) {
     put(w, " : register(");
     put_c(w, kind);
-    put_u(w, g->bindless ? 0 : g->slot);
+    put_u(w, g->bindless ? 0 : first + g->slot);
     if (g->bindless) {
         put(w, ", space");
-        put_u(w, bindless_space + g->slot);
+        put_u(w, TABLE_SPACE);
     }
     put(w, ");\n");
 }
@@ -71,52 +72,49 @@ static void name_of(Buf *w, const Global *g) {
     if (g->bindless) put(w, "[]");
 }
 
-/* A buffer's element under std430, the gaps it leaves filled with `uint`s so
-   that HLSL, which packs a struct tight, puts each field where SPIR-V does. */
-static void structure(Buf *w, const Struct *st) {
-    put(w, "struct ");
-    put_str(w, st->name);
-    put(w, " {\n");
-    uint32_t at = 0, pad = 0;
-    for (uint32_t i = 0;; i++) {
-        uint32_t next = i < st->nfields ? st->fields[i].byte_offset : st->size;
-        for (; at < next; at += 4, pad++) {
-            put(w, "    uint fluxion_pad");
-            put_u(w, pad);
-            put(w, ";\n");
-        }
-        if (i == st->nfields) break;
-        const Field *f = &st->fields[i];
-        PUT(w, "    ", type_hlsl[f->ty], " ");
-        put_str(w, f->name);
-        put(w, ";\n");
-        at += ty_size_in_block(f->ty);
+/* Whether a buffer holds a mat4, as its element or a field of its struct. */
+static bool buffers_hold_matrices(const Program *p) {
+    for (uint32_t i = 0; i < p->nbuffers; i++) {
+        const Global *b = &p->buffers[i];
+        if (b->ty == T_MAT4) return true;
+        if (b->ty != T_STRUCT) continue;
+        const Struct *st = &p->structs[b->structure];
+        for (uint32_t j = 0; j < st->nfields; j++)
+            if (st->fields[j].ty == T_MAT4) return true;
     }
-    put(w, "};\n\n");
+    return false;
 }
 
 /* Buffers, images, shared memory and the payload, which shader model 5.0
-   has the first three of. */
-static void resources(E *e, uint32_t bindless_space) {
+   has the first three of. A buffer is raw bytes, readonly or not, as Fluxion
+   RHI binds every storage buffer: its elements are loaded and stored at
+   their std430 offsets, a mat4 a column at a time. */
+static void resources(E *e) {
     const Program *p = e->p;
     Buf *w = e->w;
-    for (uint32_t i = 0; i < p->nstructs; i++) structure(w, &p->structs[i]);
     for (uint32_t i = 0; i < p->nbuffers; i++) {
-        const Global *b = &p->buffers[i];
-        PUT(w, b->writable ? "RWStructuredBuffer<" : "StructuredBuffer<");
-        if (b->ty == T_STRUCT) put_str(w, p->structs[b->structure].name);
-        else put(w, type_hlsl[b->ty]);
-        put(w, "> ");
-        name_of(w, b);
-        reg(w, b->writable ? 'u' : 't', b, bindless_space);
+        put(w, "RWByteAddressBuffer ");
+        name_of(w, &p->buffers[i]);
+        reg(w, 'u', &p->buffers[i], 0);
     }
     for (uint32_t i = 0; i < p->nimages; i++) {
         const Global *image = &p->images[i];
         PUT(w, type_hlsl[image->ty], "<", formats[image->format].hlsl, "> ");
         name_of(w, image);
-        reg(w, 'u', image, bindless_space);
+        reg(w, 'u', image, IMAGE_BINDING_BASE);
     }
     if (p->nbuffers || p->nimages) put_c(w, '\n');
+    if (buffers_hold_matrices(p))
+        put(w, "float4x4 fluxion_load_matrix(RWByteAddressBuffer buffer, uint at) {\n"
+               "    return transpose(float4x4(asfloat(buffer.Load4(at)), asfloat(buffer.Load4(at + 16u)), asfloat(buffer.Load4(at + 32u)), asfloat(buffer.Load4(at + 48u))));\n"
+               "}\n"
+               "void fluxion_store_matrix(RWByteAddressBuffer buffer, uint at, float4x4 value) {\n"
+               "    float4x4 columns = transpose(value);\n"
+               "    buffer.Store4(at, asuint(columns[0]));\n"
+               "    buffer.Store4(at + 16u, asuint(columns[1]));\n"
+               "    buffer.Store4(at + 32u, asuint(columns[2]));\n"
+               "    buffer.Store4(at + 48u, asuint(columns[3]));\n"
+               "}\n\n");
     if (stage_has_group(e->stage) && p->nshared) {
         for (uint32_t i = 0; i < p->nshared; i++) {
             const Global *v = &p->shared[i];
@@ -152,7 +150,7 @@ static void resources(E *e, uint32_t bindless_space) {
 }
 
 /* What HLSL asks a method for and the source a function: the length of a
-   buffer, the size of an image. A table's takes the index. */
+   buffer, in its bytes over its stride, and the size of an image. */
 static void measures(E *e) {
     const Program *p = e->p;
     Buf *w = e->w;
@@ -161,10 +159,11 @@ static void measures(E *e) {
             const Global *b = &p->buffers[i];
             put(w, "uint fluxion_length_");
             put_str(w, b->name);
-            put(w, b->bindless ? "(uint table) { uint count, stride; " : "() { uint count, stride; ");
+            put(w, "() { uint bytes; ");
             put_str(w, b->name);
-            if (b->bindless) put(w, "[NonUniformResourceIndex(table)]");
-            put(w, ".GetDimensions(count, stride); return count; }\n");
+            put(w, ".GetDimensions(bytes); return bytes / ");
+            put_u(w, buffer_stride(p, b));
+            put(w, "u; }\n");
         }
         put_c(w, '\n');
     }
@@ -215,7 +214,7 @@ static void group_main(E *e) {
     put(w, "}\n");
 }
 
-void emit_hlsl(const Program *p, int stage, uint32_t model, uint32_t bindless_space, Buf *w) {
+void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *w) {
     E state = { p, w, stage, true, 1, model, 0 }, *e = &state;
     for (uint32_t i = 0; i < p->nblocks; i++) {
         const Block *b = &p->blocks[i];
@@ -239,24 +238,27 @@ void emit_hlsl(const Program *p, int stage, uint32_t model, uint32_t bindless_sp
         }
         put(w, "};\n\n");
     }
+    /* A texture and its sampler, or the table's textures, or its samplers. */
     for (uint32_t i = 0; i < p->ntextures; i++) {
         const Global *t = &p->textures[i];
         PUT(w, type_hlsl[t->ty], " ");
         name_of(w, t);
-        reg(w, 't', t, bindless_space);
+        reg(w, t->ty == T_SAMPLER ? 's' : 't', t, 0);
+        if (t->bindless) continue;
         put(w, t->ty == T_TEXTURE2D_SHADOW ? "SamplerComparisonState " : "SamplerState ");
         put_str(w, t->name);
-        put(w, t->bindless ? "_sampler[]" : "_sampler");
-        reg(w, 's', t, bindless_space);
+        put(w, "_sampler");
+        reg(w, 's', t, 0);
     }
     if (p->ntextures) put_c(w, '\n');
-    resources(e, bindless_space);
+    resources(e);
     if (uses_builtin(p, B_TEXEL_FETCH))
         put(w, "int3 fluxion_texel(int2 at, int level) { return int3(at, level); }\n"
                "int4 fluxion_texel(int3 at, int level) { return int4(at, level); }\n\n");
     if (uses_builtin(p, B_TEXTURE_SIZE)) {
         for (uint32_t i = 0; i < p->ntextures; i++) {
             const Global *t = &p->textures[i];
+            if (t->ty == T_SAMPLER) continue;
             bool three = t->ty == T_TEXTURE3D || t->ty == T_TEXTURE2D_ARRAY;
             put(w, three ? "int3 fluxion_size_" : "int2 fluxion_size_");
             put_str(w, t->name);

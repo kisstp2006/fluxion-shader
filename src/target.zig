@@ -16,11 +16,12 @@ const std = @import("std");
 /// `setUniformBuffer(slot)` and `setTexture(slot)` - so a pipeline layout is
 /// two sets, and the shader, the layout and the calls agree by construction.
 ///
-/// A writable buffer or image at slot `n` is binding `n` of `storage_set`,
-/// and a readonly buffer binding `n` of `texture_set`, beside the textures.
-/// A table - `texture2d materials[] : 0;` - is binding 0 of set
-/// `bindless_set + 0`, and in HLSL register space `bindless_set + 0`; all
-/// else of HLSL's is in space 0.
+/// A buffer at slot `n`, readonly or writable, is binding `n` of
+/// `storage_set` (`n` is 0 to 7), and an image at slot `n` binding `8 + n`
+/// of it. The table - `texture2d pictures[];` and `sampler samplers[];` -
+/// is `bindless_set`: its samplers binding 0, its textures binding 1. In
+/// HLSL a buffer is `u<n>`, an image `u<8+n>`, and the table `t0` and `s0`
+/// of space 1; all else is in space 0.
 pub const BindingLayout = struct {
     uniform_set: u32 = 0,
     texture_set: u32 = 1,
@@ -58,8 +59,9 @@ pub const Id = enum(u8) {
     spirv_vulkan = 3,
     /// Direct3D 12, as HLSL for shader model 6.6: the text DXC compiles.
     hlsl_66 = 4,
-    /// Direct3D 12: the HLSL 6.6 compiled and signed by Microsoft's DXC, on
-    /// Windows, in `Module.output(.dxil).bytes`.
+    /// Direct3D 12: the HLSL 6.6 compiled for shader model 6.5 - nothing in
+    /// it needs more, and Windows 10's Direct3D 12 runs no newer - and
+    /// signed by Microsoft's DXC, on Windows, in `Module.output(.dxil).bytes`.
     dxil = 5,
     _,
 };

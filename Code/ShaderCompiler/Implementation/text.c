@@ -83,12 +83,89 @@ static void name(E *e, const Expr *x) {
     put_str(w, x->text);
 }
 
-/* Whether `x` is an element of a table of textures or buffers. */
+/* Whether `x` is an element of the table: a texture or a sampler. */
 static bool table_element(const Program *p, const Expr *x) {
     if (x->kind != E_INDEX || x->x->kind != E_NAME) return false;
     const Expr *base = x->x;
-    return (base->bind == BIND_TEXTURE && p->textures[base->a].bindless) || (base->bind == BIND_BUFFER && p->buffers[base->a].bindless);
+    return base->bind == BIND_TEXTURE && p->textures[base->a].bindless;
 }
+
+/* ---- HLSL's buffers, raw bytes: what an element or a field is, where */
+
+typedef struct Access {
+    const Global *buffer;
+    const Expr *index;
+    uint32_t offset, stride; /* the field's bytes into the element, and the element's size */
+    int ty;
+} Access;
+
+/* `b[i]` or `b[i].field`, as the bytes it is; false for anything else. */
+static bool buffer_access(const Program *p, const Expr *x, Access *out) {
+    bool field = x->kind == E_FIELD && x->x->ty == T_STRUCT;
+    const Expr *element = field ? x->x : x;
+    if (element->kind != E_INDEX || element->x->kind != E_NAME || element->x->bind != BIND_BUFFER || x->ty == T_STRUCT) return false;
+    const Global *b = &p->buffers[element->x->a];
+    uint32_t offset = field ? p->structs[b->structure].fields[x->a].byte_offset : 0;
+    *out = (Access){ b, element->y, offset, buffer_stride(p, b), x->ty };
+    return true;
+}
+
+/* `(uint)(i) * 48u + 16u`: the access's first byte. */
+static void address(E *e, const Access *a) {
+    put(e->w, "(uint)(");
+    expression(e, a->index);
+    put(e->w, ") * ");
+    put_u(e->w, a->stride);
+    put_c(e->w, 'u');
+    if (!a->offset) return;
+    put(e->w, " + ");
+    put_u(e->w, a->offset);
+    put_c(e->w, 'u');
+}
+
+static const char *const load_width[5] = { "", "", "2", "3", "4" };
+
+/* `asfloat(b.Load4(`, up to the address, giving back what closes it. */
+static const char *load_open(E *e, const Access *a) {
+    Buf *w = e->w;
+    if (a->ty == T_MAT4) {
+        put(w, "fluxion_load_matrix(");
+        put_str(w, a->buffer->name);
+        put_bytes(w, ", ", 2);
+        return ")";
+    }
+    int base = ty_base(a->ty);
+    const char *cast = base == T_FLOAT ? "asfloat(" : base == T_INT ? "asint(" : "";
+    put(w, cast);
+    put_str(w, a->buffer->name);
+    PUT(w, ".Load", load_width[ty_components(a->ty)], "(");
+    return *cast ? "))" : ")";
+}
+
+/* An element or a field of a buffer, read; false for anything else. */
+static bool hlsl_buffer_read(E *e, const Expr *x) {
+    Access a;
+    if (!buffer_access(e->p, x, &a)) return false;
+    const char *close = load_open(e, &a);
+    address(e, &a);
+    put(e->w, close);
+    return true;
+}
+
+/* `b.Store4(at, asuint(value))`, the address and the value written by the
+   caller between the parts. */
+static void store_open(E *e, const Access *a) {
+    if (a->ty == T_MAT4) {
+        put(e->w, "fluxion_store_matrix(");
+        put_str(e->w, a->buffer->name);
+        put_bytes(e->w, ", ", 2);
+        return;
+    }
+    put_str(e->w, a->buffer->name);
+    PUT(e->w, ".Store", load_width[ty_components(a->ty)], "(");
+}
+static const char *store_value(const Access *a) { return a->ty == T_MAT4 ? ", " : ", asuint("; }
+static const char *store_close(const Access *a) { return a->ty == T_MAT4 ? ");\n" : "));\n"; }
 
 /* `name[NonUniformResourceIndex(i)]`, with `suffix` after the name: a table
    is indexed by whatever a thread has, and HLSL wants to be told. */
@@ -99,14 +176,16 @@ static void table_entry(E *e, const Expr *x, const char *suffix) {
     put(e->w, ")]");
 }
 
-/* HLSL's elements that are not written as they read: a table's, and a mesh
-   stage's vertex or primitive, which is a struct in an array. */
+/* HLSL's elements that are not written as they read: a table's, a buffer's
+   bytes, and a mesh stage's vertex or primitive, which is a struct in an
+   array. */
 static bool hlsl_element(E *e, const Expr *x) {
     const Expr *base = x->x;
     if (table_element(e->p, x)) {
         table_entry(e, x, "");
         return true;
     }
+    if (hlsl_buffer_read(e, x)) return true;
     if (e->stage != WHERE_MESH || base->kind != E_NAME) return false;
     bool vertex = base->bind == BIND_POSITION || base->bind == BIND_VARYING;
     if (!vertex && base->bind != BIND_CULL_PRIMITIVE) return false;
@@ -122,7 +201,7 @@ static bool hlsl_element(E *e, const Expr *x) {
    texture's out of a table. */
 static bool hlsl_measure(E *e, const Expr *x) {
     if (x->a != B_BUFFER_LENGTH && x->a != B_IMAGE_SIZE && x->a != B_TEXTURE_SIZE) return false;
-    const Expr *arg = x->args[0];
+    const Expr *arg = texture_part(x->args[0]);
     bool table = table_element(e->p, arg);
     if (x->a == B_TEXTURE_SIZE && !table) return false;
     put(e->w, x->a == B_BUFFER_LENGTH ? "fluxion_length_" : x->a == B_IMAGE_SIZE ? "fluxion_image_size_" : "fluxion_size_");
@@ -157,14 +236,15 @@ static void builtin_call(E *e, const Expr *x) {
         if (c[0] == '{' && c[1] >= '0' && c[1] <= '9' && c[1] && c[2] == '}') {
             const Expr *arg = x->args[c[1] - '0'];
             c += 2;
-            /* A table's texture and its sampler are each chosen by the index. */
+            /* A texture of the table and one of its samplers, each chosen by
+               its own index: `{0}` is the texture and `{0}_sampler` the sampler. */
             unsigned matched = 0;
-            if (e->hlsl && table_element(e->p, arg))
+            if (e->hlsl && combined_texture(arg))
                 while (matched < sizeof sampler - 1 && c[1 + matched] == sampler[matched]) matched++;
             if (matched == sizeof sampler - 1) {
-                table_entry(e, arg, sampler);
+                expression(e, arg->args[1]);
                 c += matched;
-            } else expression(e, arg);
+            } else expression(e, texture_part(arg));
         } else put_c(e->w, *c);
     }
 }
@@ -176,6 +256,7 @@ static void expression(E *e, const Expr *x) {
     case E_BOOL: put(w, x->value ? "true" : "false"); break;
     case E_NAME: name(e, x); break;
     case E_FIELD:
+        if (e->hlsl && hlsl_buffer_read(e, x)) break;
         expression(e, x->x);
         put_c(w, '.');
         put_str(w, x->text);
@@ -256,6 +337,127 @@ static void assignment(E *e, const Assign *a) {
     expression(e, a->value);
 }
 
+/* Which component a swizzle's letter names. */
+static uint32_t component_of(char letter) {
+    switch (letter) {
+    case 'x': case 'r': return 0;
+    case 'y': case 'g': return 1;
+    case 'z': case 'b': return 2;
+    default: return 3;
+    }
+}
+
+/* The value a buffer write stores: the source's, or the temporary an atomic
+   handed back what was there in. */
+static void written_value(E *e, const Expr *value, uint32_t atomic) {
+    if (value) {
+        expression(e, value);
+        return;
+    }
+    put(e->w, "fluxion_atomic");
+    put_u(e->w, atomic);
+}
+
+/* A write into a buffer's bytes - `b[i].f = v`, `b[i].f.xy += v` - in HLSL,
+   which stores raw bytes: the address and the value worked out once, then
+   the value stored whole, or a component at a time where a swizzle names
+   some, so that the components it leaves out are not written. A whole
+   `= v` is one store. False when the target is not in a buffer. */
+static bool hlsl_buffer_write(E *e, const Expr *target, uint8_t op, const Expr *value, uint32_t atomic) {
+    enum { MOST_SWIZZLES = 4 };
+    const Expr *swizzles[MOST_SWIZZLES], *at = target;
+    uint32_t levels = 0;
+    while (at->kind == E_FIELD && ty_any_vector(at->x->ty) && levels < MOST_SWIZZLES) swizzles[levels++] = at, at = at->x;
+    Access a;
+    if (!buffer_access(e->p, at, &a)) return false;
+    Buf *w = e->w;
+    if (!levels && op == A_SET) {
+        store_open(e, &a);
+        address(e, &a);
+        put(w, store_value(&a));
+        written_value(e, value, atomic);
+        put(w, store_close(&a));
+        return true;
+    }
+    uint32_t temp = e->temp++;
+    put(w, "{\n");
+    e->depth++;
+    indent(e);
+    put(w, "uint fluxion_at");
+    put_u(w, temp);
+    put(w, " = ");
+    address(e, &a);
+    put(w, ";\n");
+    indent(e);
+    PUT(w, type_hlsl[target->ty], " fluxion_value");
+    put_u(w, temp);
+    put(w, " = ");
+    if (op == A_SET) written_value(e, value, atomic);
+    else {
+        bool product = op == O_MUL + 1 && needs_mul(target->ty, value->ty);
+        if (product) put(w, "mul(");
+        const char *close = load_open(e, &a);
+        put(w, "fluxion_at");
+        put_u(w, temp);
+        put(w, close);
+        for (uint32_t i = levels; i-- > 0;) {
+            put_c(w, '.');
+            put_str(w, swizzles[i]->text);
+        }
+        if (product) put_bytes(w, ", ", 2);
+        else PUT(w, " ", binary_spelling[op - 1], " ");
+        put_c(w, '(');
+        expression(e, value);
+        put_c(w, ')');
+        if (product) put_c(w, ')');
+    }
+    put(w, ";\n");
+    if (!levels) {
+        indent(e);
+        store_open(e, &a);
+        put(w, "fluxion_at");
+        put_u(w, temp);
+        put(w, store_value(&a));
+        put(w, "fluxion_value");
+        put_u(w, temp);
+        put(w, store_close(&a));
+    } else {
+        /* The components each swizzle names, innermost first. */
+        uint32_t components[4] = { 0, 1, 2, 3 }, count = 4;
+        for (uint32_t i = levels; i-- > 0;) {
+            uint32_t picked[4];
+            Str letters = swizzles[i]->text;
+            for (uint32_t k = 0; k < letters.n; k++) picked[k] = components[component_of(letters.p[k])];
+            memcpy(components, picked, sizeof picked);
+            count = letters.n;
+        }
+        for (uint32_t k = 0; k < count; k++) {
+            indent(e);
+            put_str(w, a.buffer->name);
+            put(w, ".Store(fluxion_at");
+            put_u(w, temp);
+            if (components[k]) {
+                put(w, " + ");
+                put_u(w, components[k] * 4);
+                put_c(w, 'u');
+            }
+            put(w, ", asuint(fluxion_value");
+            put_u(w, temp);
+            if (count > 1) PUT(w, ".", (const char *[]){ "x", "y", "z", "w" }[k]);
+            put(w, "));\n");
+        }
+    }
+    e->depth--;
+    indent(e);
+    put(w, "}\n");
+    return true;
+}
+
+/* Whether an assignment writes into a buffer. */
+static bool writes_buffer(const Expr *target) {
+    const Expr *base = base_name(target);
+    return base->kind == E_NAME && base->bind == BIND_BUFFER;
+}
 
 /* An atomic, which HLSL writes as a statement handing back what was there
    through its last argument: into the declared name, the local assigned to,
@@ -282,9 +484,19 @@ static bool hlsl_atomic(E *e, const Stmt *s) {
         put(w, ";\n");
         indent(e);
     }
-    put(w, s->kind == S_EXPRESSION && compare ? "InterlockedCompareStore" : builtins[call->a].hlsl);
-    put_c(w, '(');
-    arguments(e, call->args, call->nargs);
+    /* On a buffer's bytes, the buffer's method at the address. */
+    const char *method = s->kind == S_EXPRESSION && compare ? "InterlockedCompareStore" : builtins[call->a].hlsl;
+    Access a;
+    if (buffer_access(e->p, call->args[0], &a)) {
+        put_str(w, a.buffer->name);
+        PUT(w, ".", method, "(");
+        address(e, &a);
+        put_bytes(w, ", ", 2);
+        arguments(e, call->args + 1, call->nargs - 1);
+    } else {
+        PUT(w, method, "(");
+        arguments(e, call->args, call->nargs);
+    }
     if (s->kind == S_DECLARE) {
         put_bytes(w, ", ", 2);
         put_str(w, s->decl.name);
@@ -298,6 +510,7 @@ static bool hlsl_atomic(E *e, const Stmt *s) {
     put(w, ");\n");
     if (target && !direct) {
         indent(e);
+        if (hlsl_buffer_write(e, target, A_SET, 0, temp)) return true;
         expression(e, target);
         put(w, " = fluxion_atomic");
         put_u(w, temp);
@@ -327,7 +540,11 @@ static void statement(E *e, const Stmt *s) {
     if (hlsl_atomic(e, s)) return;
     switch (s->kind) {
     case S_DECLARE: declaration(e, &s->decl); put(w, ";\n"); break;
-    case S_ASSIGN: assignment(e, &s->assign); put(w, ";\n"); break;
+    case S_ASSIGN:
+        if (e->hlsl && hlsl_buffer_write(e, s->assign.target, s->assign.op, s->assign.value, 0)) break;
+        assignment(e, &s->assign);
+        put(w, ";\n");
+        break;
     case S_EXPRESSION: expression(e, s->expr); put(w, ";\n"); break;
     case S_CONDITIONAL:
         put(w, "if (");
@@ -343,7 +560,10 @@ static void statement(E *e, const Stmt *s) {
         put(w, "}\n");
         break;
     case S_LOOP:
-    case S_WHILE:
+    case S_WHILE: {
+        /* A step that writes a buffer is a block in HLSL, so it ends the
+           body instead: the language has no `continue` to skip it. */
+        bool step_last = e->hlsl && s->kind == S_LOOP && s->has_step && writes_buffer(s->assign.target);
         if (e->hlsl) put(w, s->unroll == UNROLL_YES ? "[unroll] " : s->unroll == UNROLL_NO ? "[loop] " : "");
         if (s->kind == S_WHILE) {
             put(w, "while (");
@@ -354,13 +574,20 @@ static void statement(E *e, const Stmt *s) {
             put(w, "; ");
             if (s->expr) expression(e, s->expr);
             put(w, "; ");
-            if (s->has_step) assignment(e, &s->assign);
+            if (s->has_step && !step_last) assignment(e, &s->assign);
         }
         put(w, ") {\n");
         nested(e, s->body);
+        if (step_last) {
+            e->depth++;
+            indent(e);
+            hlsl_buffer_write(e, s->assign.target, s->assign.op, s->assign.value, 0);
+            e->depth--;
+        }
         indent(e);
         put(w, "}\n");
         break;
+    }
     case S_RETURN:
         put(w, "return");
         if (s->expr) {
