@@ -332,6 +332,57 @@ test "buffers and images are the storage set, and the table set 3: samplers at 0
     try testing.expectEqual(@as(usize, 1), fragment.count(.sampled_image));
 }
 
+/// The literal after a member's decoration, or null when it has none.
+fn memberDecoration(r: Reader, structure: u32, member: u32, which: op.Decoration) ?u32 {
+    var it = r.instructions();
+    while (it.next() catch null) |instruction| {
+        if (instruction.op != .member_decorate or instruction.words[1] != structure or instruction.words[2] != member) continue;
+        if (instruction.words[3] != @backingInt(which)) continue;
+        return if (instruction.words.len > 4) instruction.words[4] else 0;
+    }
+    return null;
+}
+
+/// The type instruction that makes `id`.
+fn definition(r: Reader, id: u32) ?check.Instruction {
+    var it = r.instructions();
+    while (it.next() catch null) |instruction| {
+        const shape = op.info(instruction.op);
+        if (shape.has_result and !shape.has_type and instruction.words.len > 1 and instruction.words[1] == id) return instruction;
+    }
+    return null;
+}
+
+test "a buffer's bools are words, and its matrices' columns lie at std430's stride" {
+    var module = try compileSpirv(modern("joints"), named(spirv_only));
+    defer module.deinit();
+    const compute: Reader = .{ .words = module.output(.spirv_vulkan).words.compute };
+    const joint = compute.idOf("Joint").?;
+    // turn: a mat3 at 0, its columns 16 apart; visible: a word at 48; squash:
+    // a mat2 at 56, its columns 8 apart; weight at 72; 80 bytes in all.
+    for ([_]u32{ 0, 48, 56, 72 }, 0..) |offset, member| try testing.expectEqual(@as(?u32, offset), memberDecoration(compute, joint, @intCast(member), .offset));
+    try testing.expectEqual(@as(?u32, 16), memberDecoration(compute, joint, 0, .matrix_stride));
+    try testing.expectEqual(@as(?u32, 8), memberDecoration(compute, joint, 2, .matrix_stride));
+    try testing.expectEqual(@as(?u32, 0), memberDecoration(compute, joint, 2, .col_major));
+    // The bool is kept as a 32-bit uint, which SPIR-V gives a size.
+    const fields = definition(compute, joint).?;
+    const visible = definition(compute, fields.words[2 + 1]).?;
+    try testing.expectEqual(op.Op.type_int, visible.op);
+    try testing.expectEqual(@as(u32, 32), visible.words[2]);
+    try testing.expectEqual(@as(u32, 0), visible.words[3]);
+    // Each buffer's elements: 80, a mat2's 16, a mat3's 48, a bool's 4.
+    var strides: std.ArrayList(u32) = .empty;
+    defer strides.deinit(testing.allocator);
+    var it = compute.instructions();
+    while (it.next() catch null) |instruction| {
+        if (instruction.op == .decorate and instruction.words[2] == @backingInt(op.Decoration.array_stride)) try strides.append(testing.allocator, instruction.words[3]);
+    }
+    for ([_]u32{ 80, 16, 48, 4 }) |stride| try testing.expect(std.mem.findScalar(u32, strides.items, stride) != null);
+    // A read turns the word back into a bool, and a write makes one of it.
+    try testing.expect(compute.count(.i_not_equal) >= 3);
+    try testing.expect(compute.count(.select) >= 1);
+}
+
 test "every field of every block has the offset the checker computed" {
     for (corpus.all) |entry| {
         var module = try compileSpirv(entry.source, spirv_only);

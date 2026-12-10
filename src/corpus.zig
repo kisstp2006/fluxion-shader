@@ -68,6 +68,7 @@ pub const modern = [_]Shader{
     .{ .name = "bindless", .source = @embedFile("corpus/bindless.fxs") },
     .{ .name = "vertex pulling", .source = @embedFile("corpus/vertex_pulling.fxs") },
     .{ .name = "buffer writes", .source = @embedFile("corpus/buffer_writes.fxs"), .hlsl_50 = true },
+    .{ .name = "joints", .source = @embedFile("corpus/joints.fxs"), .hlsl_50 = true },
 };
 
 /// The sprite shader: an instanced quad, a texture, a matrix from a block.

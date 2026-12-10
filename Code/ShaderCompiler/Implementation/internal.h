@@ -108,7 +108,8 @@ uint32_t ty_dimension(int t);
 int ty_coordinate(int t);
 uint32_t ty_size_in_block(int t);
 uint32_t ty_align_in_block(int t);
-uint32_t ty_align_in_buffer(int t); /* std430 */
+uint32_t ty_align_in_buffer(int t); /* std430; a matrix's, the bytes from one column to the next */
+uint32_t ty_size_in_buffer(int t);  /* std430 */
 int ty_image_place(int t);          /* the ivec an image's texel is chosen by */
 static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
 

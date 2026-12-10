@@ -72,23 +72,55 @@ static void name_of(Buf *w, const Global *g) {
     if (g->bindless) put(w, "[]");
 }
 
-/* Whether a buffer holds a mat4, as its element or a field of its struct. */
-static bool buffers_hold_matrices(const Program *p) {
+/* Whether a buffer holds a `ty`, as its element or a field of its struct. */
+static bool buffers_hold(const Program *p, int ty) {
     for (uint32_t i = 0; i < p->nbuffers; i++) {
         const Global *b = &p->buffers[i];
-        if (b->ty == T_MAT4) return true;
+        if (b->ty == ty) return true;
         if (b->ty != T_STRUCT) continue;
         const Struct *st = &p->structs[b->structure];
         for (uint32_t j = 0; j < st->nfields; j++)
-            if (st->fields[j].ty == T_MAT4) return true;
+            if (st->fields[j].ty == ty) return true;
     }
     return false;
+}
+
+/* ` + 16u` after a column's address, the first's none. */
+static void column_offset(Buf *w, uint32_t column, uint32_t stride) {
+    if (!column) return;
+    put(w, " + ");
+    put_u(w, column * stride);
+    put_c(w, 'u');
+}
+
+/* `fluxion_load_mat3` and `fluxion_store_mat3`: a buffer's matrix a column
+   at a time, at std430's stride, its columns HLSL's rows transposed. */
+static void matrix_helpers(Buf *w, int ty) {
+    uint32_t columns = ty_dimension(ty), stride = ty_align_in_buffer(ty);
+    const char *type = type_hlsl[ty], *name = type_glsl[ty];
+    const char width[2] = { (char)('0' + columns), 0 }; /* Load3, Store3 */
+    PUT(w, type, " fluxion_load_", name, "(RWByteAddressBuffer buffer, uint at) {\n    return transpose(", type, "(");
+    for (uint32_t column = 0; column < columns; column++) {
+        PUT(w, column ? ", " : "", "asfloat(buffer.Load", width, "(at");
+        column_offset(w, column, stride);
+        put(w, "))");
+    }
+    put(w, "));\n}\n");
+    PUT(w, "void fluxion_store_", name, "(RWByteAddressBuffer buffer, uint at, ", type, " value) {\n    ", type, " columns = transpose(value);\n");
+    for (uint32_t column = 0; column < columns; column++) {
+        PUT(w, "    buffer.Store", width, "(at");
+        column_offset(w, column, stride);
+        put(w, ", asuint(columns[");
+        put_u(w, column);
+        put(w, "]));\n");
+    }
+    put(w, "}\n");
 }
 
 /* Buffers, images, shared memory and the payload, which shader model 5.0
    has the first three of. A buffer is raw bytes, readonly or not, as Fluxion
    RHI binds every storage buffer: its elements are loaded and stored at
-   their std430 offsets, a mat4 a column at a time. */
+   their std430 offsets, a matrix a column at a time and a bool as a word. */
 static void resources(E *e) {
     const Program *p = e->p;
     Buf *w = e->w;
@@ -104,17 +136,10 @@ static void resources(E *e) {
         reg(w, 'u', image, IMAGE_BINDING_BASE);
     }
     if (p->nbuffers || p->nimages) put_c(w, '\n');
-    if (buffers_hold_matrices(p))
-        put(w, "float4x4 fluxion_load_matrix(RWByteAddressBuffer buffer, uint at) {\n"
-               "    return transpose(float4x4(asfloat(buffer.Load4(at)), asfloat(buffer.Load4(at + 16u)), asfloat(buffer.Load4(at + 32u)), asfloat(buffer.Load4(at + 48u))));\n"
-               "}\n"
-               "void fluxion_store_matrix(RWByteAddressBuffer buffer, uint at, float4x4 value) {\n"
-               "    float4x4 columns = transpose(value);\n"
-               "    buffer.Store4(at, asuint(columns[0]));\n"
-               "    buffer.Store4(at + 16u, asuint(columns[1]));\n"
-               "    buffer.Store4(at + 32u, asuint(columns[2]));\n"
-               "    buffer.Store4(at + 48u, asuint(columns[3]));\n"
-               "}\n\n");
+    bool helpers = false;
+    for (int ty = T_MAT2; ty <= T_MAT4; ty++)
+        if (buffers_hold(p, ty)) matrix_helpers(w, ty), helpers = true;
+    if (helpers) put_c(w, '\n');
     if (stage_has_group(e->stage) && p->nshared) {
         for (uint32_t i = 0; i < p->nshared; i++) {
             const Global *v = &p->shared[i];

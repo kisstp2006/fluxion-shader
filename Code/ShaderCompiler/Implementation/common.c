@@ -182,13 +182,16 @@ uint32_t ty_align_in_block(int t) {
     return c == 2 ? 8 : c == 1 ? 4 : 1;
 }
 
-/* std430 aligns a value as std140 does; only arrays and structs differ, and
-   a buffer's struct holds neither. */
-uint32_t ty_align_in_buffer(int t) { return ty_align_in_block(t); }
+/* std430 aligns a value as std140 does, but for a matrix: an array of its
+   columns, each aligned as that vector is, so a mat2's are 8 bytes apart and
+   a mat3's and a mat4's 16. Only arrays and structs differ besides, and a
+   buffer's struct holds neither. */
+uint32_t ty_align_in_buffer(int t) { return ty_matrix(t) ? ty_align_in_block(ty_vector_of(T_FLOAT, ty_dimension(t))) : ty_align_in_block(t); }
+uint32_t ty_size_in_buffer(int t) { return ty_matrix(t) ? ty_align_in_buffer(t) * ty_dimension(t) : ty_size_in_block(t); }
 
 int ty_image_place(int t) { return t == T_IMAGE2D ? T_IVEC2 : T_IVEC3; }
 
-uint32_t buffer_stride(const Program *p, const Global *b) { return b->ty == T_STRUCT ? p->structs[b->structure].size : ty_size_in_block(b->ty); }
+uint32_t buffer_stride(const Program *p, const Global *b) { return b->ty == T_STRUCT ? p->structs[b->structure].size : ty_size_in_buffer(b->ty); }
 
 /* ------------------------------------------------------------------ tokens */
 

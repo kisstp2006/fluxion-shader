@@ -99,6 +99,30 @@ test "a compute stage says how large its groups are, and lays out its buffers un
     try testing.expectEqual(@as(usize, 0), words.vertex.len);
 }
 
+test "a buffer keeps a bool as a word and a mat2's and a mat3's columns at std430's stride" {
+    var module = try compileModern(source("joints"), compute_targets);
+    defer module.deinit();
+    // turn, a mat3 at 0; visible, a word at 48; squash, a mat2 at 56, 8 bytes
+    // a column; weight at 72; 80 bytes a joint.
+    const joints = module.buffer("joints").?;
+    try testing.expectEqual(@as(u32, 80), joints.stride);
+    const offsets = [_]u32{ 0, 48, 56, 72 };
+    for (joints.fields, offsets) |field, offset| try testing.expectEqual(offset, field.offset);
+    try testing.expectEqual(@as(u32, 16), module.buffer("squashes").?.stride);
+    try testing.expectEqual(@as(u32, 48), module.buffer("turns").?.stride);
+    try testing.expectEqual(@as(u32, 4), module.buffer("flags").?.stride);
+
+    for ([_][]const u8{ module.output(.hlsl_50).text.compute, module.output(.hlsl_66).text.compute }) |hlsl| {
+        try expectContains(hlsl, "return transpose(float2x2(asfloat(buffer.Load2(at)), asfloat(buffer.Load2(at + 8u))));");
+        try expectContains(hlsl, "buffer.Store3(at + 32u, asuint(columns[2]));");
+        try expectContains(hlsl, "(joints.Load((uint)(index) * 80u + 48u) != 0u)");
+        try expectContains(hlsl, "fluxion_load_mat2(joints, (uint)(index) * 80u + 56u)");
+        try expectContains(hlsl, "flags.Store((uint)(index) * 4u, (uint)((!(flags.Load((uint)(index) * 4u) != 0u))));");
+        // A mat4's helpers are only for a shader that holds one.
+        try testing.expect(std.mem.find(u8, hlsl, "fluxion_load_mat4") == null);
+    }
+}
+
 test "a mesh stage says what it writes at most, and a task stage what it hands over" {
     var module = try compileModern(source("meshlets"), .modern);
     defer module.deinit();
@@ -180,7 +204,7 @@ test "DXIL is DXC's, compiled and signed, a container per stage" {
 test "a target that cannot say a shader says so, at the first thing it cannot" {
     try expectRefusedBy(source("particles"), .of(&.{.glsl_330}), "the glsl_330 target cannot say a compute stage; hlsl_66, dxil and spirv_vulkan can");
     try expectRefusedBy(source("meshlets"), .of(&.{.glsl_es_300}), "the glsl_es_300 target cannot say a task stage");
-    try expectRefusedBy(source("waves"), .of(&.{.hlsl_50}), "the hlsl_50 target cannot say a wave operation; hlsl_66 and dxil can");
+    try expectRefusedBy(source("waves"), .of(&.{.hlsl_50}), "the hlsl_50 target cannot say a wave operation; hlsl_66, dxil and spirv_vulkan can");
     try expectRefusedBy(source("vertex pulling"), .of(&.{.hlsl_50}), "the hlsl_50 target cannot say a storage buffer outside a compute stage");
     try expectRefusedBy(source("bindless"), .of(&.{.hlsl_50}), "the hlsl_50 target cannot say a bindless table");
 }
@@ -271,6 +295,12 @@ test "the stages go together one way" {
         \\mesh(4) triangles(3, 1) { set_mesh_outputs(3u, 1u); position[0] = vec4(0.0); indices[0] = uvec3(0u, 1u, 2u); }
         \\fragment { target = vec4(1.0); }
     , "the task stage ends by handing its work to the mesh stage, once: `dispatch_mesh(x, y, z);`");
+    try expectRefused(
+        \\payload bool chosen;
+        \\task(4) { chosen = true; dispatch_mesh(1u, 1u, 1u); }
+        \\mesh(4) triangles(3, 1) { set_mesh_outputs(3u, 1u); position[0] = vec4(0.0); indices[0] = uvec3(0u, 1u, 2u); }
+        \\fragment { target = vec4(1.0); }
+    , "the payload holds numbers, and a bool has no size in SPIR-V to hand over; use a uint");
     try expectRefused(
         \\mesh(4) triangles(3, 1) { position[0] = vec4(0.0); indices[0] = uvec3(0u, 1u, 2u); }
         \\fragment { target = vec4(1.0); }

@@ -44,7 +44,7 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
     for (uint32_t i = 0; i < p->nbuffers; i++) {
         const Global *b = &p->buffers[i];
         fx_shader_buffer *out = &buffers[i];
-        *out = (fx_shader_buffer){ kept(keep, b->name.p, b->name.n), b->slot, b->writable, b->bindless, b->ty, ty_size_in_block(b->ty),
+        *out = (fx_shader_buffer){ kept(keep, b->name.p, b->name.n), b->slot, b->writable, b->bindless, b->ty, buffer_stride(p, b),
                                    { "", 0 }, 0, 0 };
         if (b->ty != T_STRUCT) continue;
         const Struct *st = &p->structs[b->structure];
@@ -111,8 +111,7 @@ static bool target_says(Ctx *c, const Program *p, int t) {
     for (int bit = 0; bit < USES_COUNT; bit++)
         if ((refused & USES(bit)) && (first < 0 || p->uses_at[bit] < p->uses_at[first])) first = bit;
     const char *where = glsl || compute || (refused & stages) ? "" : " outside a compute stage";
-    report(c, p->uses_at[first], "the %s target cannot say %s%s; %s can", target_names[t], uses_name[first], where,
-           glsl ? "hlsl_66, dxil and spirv_vulkan" : "hlsl_66 and dxil");
+    report(c, p->uses_at[first], "the %s target cannot say %s%s; hlsl_66, dxil and spirv_vulkan can", target_names[t], uses_name[first], where);
     return false;
 }
 

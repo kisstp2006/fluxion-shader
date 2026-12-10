@@ -125,14 +125,21 @@ static void address(E *e, const Access *a) {
 
 static const char *const load_width[5] = { "", "", "2", "3", "4" };
 
-/* `asfloat(b.Load4(`, up to the address, giving back what closes it. */
+/* `asfloat(b.Load4(`, up to the address, giving back what closes it: a
+   matrix through its helper, a bool from the word it is kept as. */
 static const char *load_open(E *e, const Access *a) {
     Buf *w = e->w;
-    if (a->ty == T_MAT4) {
-        put(w, "fluxion_load_matrix(");
+    if (ty_matrix(a->ty)) {
+        PUT(w, "fluxion_load_", type_glsl[a->ty], "(");
         put_str(w, a->buffer->name);
         put_bytes(w, ", ", 2);
         return ")";
+    }
+    if (a->ty == T_BOOL) {
+        put_c(w, '(');
+        put_str(w, a->buffer->name);
+        put(w, ".Load(");
+        return ") != 0u)";
     }
     int base = ty_base(a->ty);
     const char *cast = base == T_FLOAT ? "asfloat(" : base == T_INT ? "asint(" : "";
@@ -155,8 +162,8 @@ static bool hlsl_buffer_read(E *e, const Expr *x) {
 /* `b.Store4(at, asuint(value))`, the address and the value written by the
    caller between the parts. */
 static void store_open(E *e, const Access *a) {
-    if (a->ty == T_MAT4) {
-        put(e->w, "fluxion_store_matrix(");
+    if (ty_matrix(a->ty)) {
+        PUT(e->w, "fluxion_store_", type_glsl[a->ty], "(");
         put_str(e->w, a->buffer->name);
         put_bytes(e->w, ", ", 2);
         return;
@@ -164,8 +171,8 @@ static void store_open(E *e, const Access *a) {
     put_str(e->w, a->buffer->name);
     PUT(e->w, ".Store", load_width[ty_components(a->ty)], "(");
 }
-static const char *store_value(const Access *a) { return a->ty == T_MAT4 ? ", " : ", asuint("; }
-static const char *store_close(const Access *a) { return a->ty == T_MAT4 ? ");\n" : "));\n"; }
+static const char *store_value(const Access *a) { return ty_matrix(a->ty) ? ", " : a->ty == T_BOOL ? ", (uint)(" : ", asuint("; }
+static const char *store_close(const Access *a) { return ty_matrix(a->ty) ? ");\n" : "));\n"; }
 
 /* `name[NonUniformResourceIndex(i)]`, with `suffix` after the name: a table
    is indexed by whatever a thread has, and HLSL wants to be told. */

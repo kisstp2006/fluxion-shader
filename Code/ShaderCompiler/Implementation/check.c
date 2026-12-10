@@ -225,13 +225,10 @@ static uint32_t value_size(int ty, uint32_t count) {
     return count ? align_up(size, ty_align_in_buffer(ty)) * count : size;
 }
 
-/* Numbers whose bytes HLSL's buffers and SPIR-V's lay out alike: no bool,
-   whose size the two disagree on, and no mat2 or mat3, whose columns they
-   space differently. */
+/* What a buffer holds: numbers under std430, and bools, a word each that is
+   0 or not. */
 static bool buffer_value(S *s, int ty, uint32_t offset, const char *what) {
-    if (ty == T_BOOL) return R(offset, "%s holds numbers, and a bool has no size HLSL and SPIR-V agree on; use a uint", what), false;
-    if (!ty_numeric(ty)) return R(offset, "%s holds numbers, not %s", what, G(ty)), false;
-    if (ty == T_MAT2 || ty == T_MAT3) return R(offset, "a %s lies differently in HLSL's buffers and SPIR-V's; use a mat4, or vectors", G(ty)), false;
+    if (ty != T_BOOL && !ty_numeric(ty)) return R(offset, "%s holds numbers, not %s", what, G(ty)), false;
     return true;
 }
 
@@ -253,7 +250,7 @@ static void lay_out_struct(S *s, Struct *st) {
         uint32_t field_align = ty_align_in_buffer(f->ty);
         offset = align_up(offset, field_align);
         f->byte_offset = offset;
-        offset += ty_size_in_block(f->ty);
+        offset += ty_size_in_buffer(f->ty);
         if (field_align > align) align = field_align;
     }
     st->align = align;
@@ -403,7 +400,8 @@ static void check_declarations(S *s) {
     for (uint32_t i = 0; i < p->npayload; i++) {
         Global *v = &p->payload[i];
         declare_global(s, &seen, v->name, v->offset);
-        if (!buffer_value(s, v->ty, v->offset, "the payload")) continue;
+        if (v->ty == T_BOOL) { R(v->offset, "the payload holds numbers, and a bool has no size in SPIR-V to hand over; use a uint"); continue; }
+        if (!ty_numeric(v->ty)) { R(v->offset, "the payload holds numbers, not %s", G(v->ty)); continue; }
         uint32_t align = v->count ? 16 : ty_align_in_buffer(v->ty);
         v->byte_offset = align_up(p->payload_size, align);
         p->payload_size = v->byte_offset + value_size(v->ty, v->count);

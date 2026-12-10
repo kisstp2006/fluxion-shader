@@ -257,12 +257,12 @@ compute(64) {
 | `compute(64) { … }`, `compute(16, 16)`, `compute(4, 4, 4)` | A compute stage, its group that many threads across, down and deep: at most 1024 threads, and 64 deep. |
 | `task(32) { …; dispatch_mesh(x, y, z); }` | A task stage - Direct3D's amplification stage - of at most 128 threads. It ends by handing its work, and the payload, to the mesh stage, once. |
 | `mesh(32) triangles(64, 124) { … }`, `mesh(16) lines(16, 8)` | A mesh stage of at most 128 threads, writing at most that many vertices and triangles or lines (256 of each at most). It says how many it wrote, `set_mesh_outputs(vertices, primitives);`, before it writes any. |
-| `struct Particle { vec4 place; float age; }` | What a buffer holds: fields of one value each, laid out under `std430`. |
+| `struct Particle { vec4 place; float age; }` | What a buffer holds: fields of one value each, laid out under `std430`. A `bool` there is a word that is 0 or not, and a matrix is its columns: a `mat2`'s eight bytes apart, a `mat3`'s and a `mat4`'s sixteen. |
 | `buffer Particle particles : 0;` | A buffer the stages read and write, at slot 0: `particles[i]`, `particles[i].age`. |
 | `readonly buffer vec4 forces : 1;` | A buffer the stages only read. Its slots are the writable buffers', 0 to 7: two buffers cannot share one. |
 | `image2d rgba16f shaded : 0;` | A picture the stages write: `shaded[ivec2(at)]` is a texel, read and written whole. `image3d`, `image2d_array` (at an `ivec3`) and fifteen formats, `rgba32f` to `r32i`. Its slots, 0 to 3, are its own, bound after the buffers'. |
 | `shared uint bins[256];` | Memory the threads of a group share: at most 32 KiB, 28 KiB beside a mesh stage. |
-| `payload uint chosen[32];` | What the task stage writes and the mesh stage reads: at most 16 KiB. |
+| `payload uint chosen[32];` | What the task stage writes and the mesh stage reads: at most 16 KiB, of numbers - a `uint` where a bool would be, which SPIR-V hands over with no size. |
 | `texture2d pictures[];`, `sampler samplers[];` | The table - bindless - of textures, and the one of samplers, each chosen by an index any thread may have. `sample(texture2d(pictures[i], samplers[j]), uv)` pairs any texture with any sampler; a bare `pictures[i]` is for `texel_fetch` and `texture_size`. A shader has one of each at most, and no table of buffers: a buffer of structs, indexed, is one. |
 | `global_id`, `group_id`, `local_id`, `local_index` | Where the thread is: in the dispatch, its group in the dispatch, and in its group (`uvec3`), and that as one number (`uint`). |
 | `position[i]`, `tint[i]`, `indices[i]`, `cull_primitive[i]` | What a mesh stage writes, a vertex or a primitive at a time: the position and the varyings, each primitive's `uvec3` (`uvec2` for lines), and whether to drop it. |
@@ -535,7 +535,10 @@ the table of textures is an unbounded `Texture2D` array at `t0, space1` and
 the table of samplers a `SamplerState` array at `s0, space1`. HLSL 5.0 and 6.6
 read and write a buffer as raw bytes at the `std430` offsets `Module.buffers`
 gives, so a struct is laid out the same in every target and on the CPU that
-fills it, and `buffer_length` is the length of the part bound.
+fills it, and `buffer_length` is the length of the part bound. A matrix there
+is read and written a column at a time by a `fluxion_load_mat3` and a
+`fluxion_store_mat3` of its own, and a `bool` is the word `Load` gives, against
+0; SPIR-V keeps that bool as a `uint` too, since it gives a bool no size.
 
 Textures and samplers are two tables, not a sampler for each texture: Direct3D
 12's sampler heap holds 2048, which thousands of textures would not fit in,

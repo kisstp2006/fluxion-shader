@@ -1,0 +1,26 @@
+// Bools, mat2s and mat3s in buffers: a bool is a word, 0 or not, and a
+// matrix's columns lie as std430 lays them, a mat2's 8 bytes apart and a
+// mat3's 16 - as elements and as a struct's fields.
+struct Joint {
+    mat3 turn;
+    bool visible;
+    mat2 squash;
+    float weight;
+}
+
+readonly buffer Joint joints : 0;
+buffer mat2 squashes : 1;
+buffer mat3 turns : 2;
+buffer bool flags : 3;
+buffer vec4 results : 4;
+
+compute(8) {
+    uint index = global_id.x;
+    if (flags[index] && joints[index].visible) {
+        results[index] = vec4(joints[index].turn * vec3(1.0, 2.0, 3.0), joints[index].weight);
+        squashes[index] = joints[index].squash;
+        squashes[index] *= joints[0].squash;
+        turns[index] = joints[index].turn;
+    }
+    flags[index] = !flags[index];
+}

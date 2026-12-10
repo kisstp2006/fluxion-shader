@@ -375,12 +375,17 @@ static void bind_at(X *x, uint32_t variable, uint32_t set, uint32_t binding) {
     DECORATE(variable, D_BINDING, binding);
 }
 
-/* A matrix member is a column per register, as a uniform block's is. */
+/* A buffer's matrix member: its columns at std430's stride, a mat2's 8
+   bytes apart and a mat3's and a mat4's 16. */
 static void matrix_layout(X *x, uint32_t id, uint32_t member, int ty) {
     if (!ty_matrix(ty)) return;
     decorate_member(x, id, member, D_COL_MAJOR, 0, false);
-    decorate_member(x, id, member, D_MATRIX_STRIDE, 16, true);
+    decorate_member(x, id, member, D_MATRIX_STRIDE, ty_align_in_buffer(ty), true);
 }
+
+/* The type a buffer keeps a value as: a bool as a uint, a word that is 0 or
+   not, since SPIR-V gives a bool no size. */
+static uint32_t stored_type(X *x, int ty) { return type_id(x, ty == T_BOOL ? T_UINT : ty); }
 
 static uint32_t storage_image_type(X *x, const Global *image) {
     const Format *f = &formats[image->format];
@@ -400,7 +405,7 @@ static void declare_buffer(X *x, uint32_t index) {
         const Struct *st = &p->structs[b->structure];
         uint32_t *members = arena_alloc(x->a, (st->nfields + 1) * 4);
         if (!members) return;
-        for (uint32_t i = 0; i < st->nfields; i++) members[i] = type_id(x, st->fields[i].ty);
+        for (uint32_t i = 0; i < st->nfields; i++) members[i] = stored_type(x, st->fields[i].ty);
         element = fresh_struct(x, members, st->nfields);
         for (uint32_t i = 0; i < st->nfields; i++) {
             decorate_member(x, element, i, D_OFFSET, st->fields[i].byte_offset, true);
@@ -410,8 +415,8 @@ static void declare_buffer(X *x, uint32_t index) {
         if (x->names) name_of(x, element, st->name);
         stride = st->size;
     } else {
-        element = type_id(x, b->ty);
-        stride = ty_size_in_block(b->ty);
+        element = stored_type(x, b->ty);
+        stride = buffer_stride(p, b);
     }
     uint32_t runtime = new_id(x);
     EMIT(&x->globals, OP_TYPE_RUNTIME_ARRAY, runtime, element);
@@ -897,7 +902,7 @@ static uint32_t pointer_of(X *x, const Expr *e, int *ty) {
         const Struct *st = &p->structs[p->buffers[base_name(e->x)->a].structure];
         *ty = st->fields[e->a].ty;
         Value member = const_int(x, (int32_t)e->a);
-        return base ? CHAIN(SC_STORAGE_BUFFER, type_id(x, *ty), base, member.id) : 0;
+        return base ? CHAIN(SC_STORAGE_BUFFER, stored_type(x, *ty), base, member.id) : 0;
     }
     if (e->kind == E_NAME) {
         if (e->bind == BIND_SHARED) return *ty = p->shared[e->a].ty, x->shared_vars[e->a];
@@ -917,7 +922,7 @@ static uint32_t pointer_of(X *x, const Expr *e, int *ty) {
         const Global *b = &p->buffers[base->a];
         Value which = evaluate(x, e->y);
         *ty = b->ty;
-        uint32_t element = b->ty == T_STRUCT ? x->buffer_elements[base->a] : type_id(x, b->ty);
+        uint32_t element = b->ty == T_STRUCT ? x->buffer_elements[base->a] : stored_type(x, b->ty);
         return CHAIN(SC_STORAGE_BUFFER, element, x->buffer_vars[base->a], zero.id, which.id);
     }
     case BIND_SHARED: {
@@ -939,6 +944,25 @@ static uint32_t pointer_of(X *x, const Expr *e, int *ty) {
     }
     Value which = evaluate(x, e->y);
     return CHAIN(class, type_id(x, *ty), variable, which.id);
+}
+
+/* Whether `e`, of type `ty`, is a bool a buffer keeps as a word. */
+static bool kept_as_word(const Expr *e, int ty) {
+    const Expr *base = base_name(e);
+    return ty == T_BOOL && base->kind == E_NAME && base->bind == BIND_BUFFER;
+}
+
+/* What a pointer holds: a bool a buffer keeps as a word turned back. */
+static Value load_kept(X *x, uint32_t pointer, int ty, bool word) {
+    if (!word) return load(x, pointer, ty);
+    Value kept = load(x, pointer, T_UINT), zero = const_uint(x, 0);
+    return VALUE(OP_I_NOT_EQUAL, T_BOOL, kept.id, zero.id);
+}
+
+/* A bool as the word a buffer keeps it as. */
+static uint32_t word_of(X *x, uint32_t id) {
+    Value one = const_uint(x, 1), zero = const_uint(x, 0);
+    return RESULT(&x->code, OP_SELECT, type_id(x, T_UINT), id, one.id, zero.id);
 }
 
 /* A texel of a writable image, read as four components and cut to what its
@@ -995,7 +1019,7 @@ static Value element_value(X *x, const Expr *e) {
     int ty;
     uint32_t pointer = pointer_of(x, e, &ty);
     if (!pointer) return unsupported(x, "an element of what is not an array"), (Value){ 0 };
-    return load(x, pointer, ty);
+    return load_kept(x, pointer, ty, kept_as_word(e, ty));
 }
 
 static Value name_value(X *x, const Expr *e) {
@@ -1298,7 +1322,7 @@ static Value evaluate(X *x, const Expr *e) {
         if (e->x->ty == T_STRUCT) {
             int ty;
             uint32_t pointer = pointer_of(x, e, &ty);
-            return load(x, pointer, ty);
+            return load_kept(x, pointer, ty, kept_as_word(e, ty));
         }
         Value base = evaluate(x, e->x);
         uint32_t picked[4];
@@ -1393,7 +1417,7 @@ static void declare(X *x, const Declare *d) {
 
 /* Where a write goes: a variable, or a texel of an image; and which of its
    components. */
-typedef struct Place { uint32_t variable, count, components[4]; int ty; bool image; uint32_t image_index; Value at; } Place;
+typedef struct Place { uint32_t variable, count, components[4]; int ty; bool image, word; uint32_t image_index; Value at; } Place;
 
 static bool place(X *x, const Expr *e, Place *out) {
     const Expr *base = e->kind == E_INDEX ? e->x : 0;
@@ -1408,6 +1432,7 @@ static bool place(X *x, const Expr *e, Place *out) {
     if ((e->kind == E_FIELD && e->x->ty == T_STRUCT) || e->kind == E_INDEX || (e->kind == E_NAME && (e->bind == BIND_SHARED || e->bind == BIND_PAYLOAD))) {
         out->variable = pointer_of(x, e, &out->ty);
         out->count = 0;
+        out->word = kept_as_word(e, out->ty);
         if (!out->variable) return unsupported(x, "a write to something that cannot be written"), false;
         return true;
     }
@@ -1444,12 +1469,12 @@ static bool place(X *x, const Expr *e, Place *out) {
 }
 
 static Value read_place(X *x, const Place *to) {
-    return to->image ? image_read(x, to->image_index, to->at) : load(x, to->variable, to->ty);
+    return to->image ? image_read(x, to->image_index, to->at) : load_kept(x, to->variable, to->ty, to->word);
 }
 
 static void write_place(X *x, const Place *to, uint32_t id) {
     if (to->image) image_write(x, to->image_index, to->at, (Value){ id, (uint8_t)to->ty, KNOWN_NONE, { 0 } });
-    else EMIT(&x->code, OP_STORE, to->variable, id);
+    else EMIT(&x->code, OP_STORE, to->variable, to->word ? word_of(x, id) : id);
 }
 
 static void assignment(X *x, const Assign *a) {
