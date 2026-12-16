@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSL-1.0
 // The C3 module: the sprite shader to every target and to one, a mistake,
-// the tokens, and a compute shader of the corpus to the targets that say it.
+// the tokens, a compute shader of the corpus to the targets that say it, and
+// DXIL read from a cache with no DXC loaded.
 // Run with `zig build test-c3 -Dc3c=<path to c3c>`.
 module fluxion::shadercompiler::tests;
 import fluxion::shadercompiler;
@@ -84,6 +85,50 @@ fn void compute() @test
 	assert(particles.field_list().len == 4 && particles.field_list()[3].offset == 36);
 	assert(m.buffer_list()[1].writable == 0 && m.buffer_list()[1].stride == 16);
 	test::@error(shadercompiler::compile(PARTICLES), shadercompiler::COMPILE_FAILED);
+}
+
+// A cache that has, under every key, the same few bytes of a container, and
+// keeps the last key it was asked for.
+struct AnyKey
+{
+	char[32] key;
+	int loads;
+}
+
+const char[8] KEPT = { 'D', 'X', 'B', 'C', 1, 2, 3, 4 };
+
+fn bool any_key_load(void* context, char* key, void** bytes, usz* size)
+{
+	AnyKey* cache = context;
+	cache.key[..] = key[:32];
+	cache.loads++;
+	*bytes = &KEPT;
+	*size = KEPT.len;
+	return true;
+}
+
+fn void never_store(void* context, char* key, void* bytes, usz size)
+{
+	unreachable("a stage found in the cache is not stored again");
+}
+
+fn void dxil_from_cache() @test
+{
+	AnyKey asked;
+	shadercompiler::Cache cache = { .context = &asked, .load = &any_key_load, .store = &never_store };
+	shadercompiler::Options o = shadercompiler::default_options();
+	o.targets = 1 << shadercompiler::DXIL;
+	o.dxil_cache = &cache;
+	shadercompiler::Module* m = shadercompiler::compile(PARTICLES, o)!!;
+	defer m.free();
+	assert(asked.loads == 1 && m.bytes(shadercompiler::DXIL, COMPUTE) == KEPT[..]);
+	char[32] first = asked.key;
+	shadercompiler::Module* again = shadercompiler::compile(PARTICLES, o)!!;
+	defer again.free();
+	assert(asked.loads == 2 && asked.key == first);
+	shadercompiler::Module* sprites = shadercompiler::compile(SPRITES, o)!!;
+	defer sprites.free();
+	assert(asked.loads == 4 && asked.key != first && sprites.bytes(shadercompiler::DXIL, FRAGMENT) == KEPT[..]);
 }
 
 fn void tokens() @test

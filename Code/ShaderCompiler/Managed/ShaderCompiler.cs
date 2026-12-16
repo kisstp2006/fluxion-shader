@@ -62,6 +62,9 @@ public sealed record ShaderOptions
     public bool DepthOnly { get; init; }
     /// <summary>Where dxcompiler.dll and dxil.dll are, for Dxil; null for beside the native library, then wherever Windows looks.</summary>
     public string? DxcDirectory { get; init; }
+    /// <summary>Where the DXIL DXC writes is kept between compiles: a fx_shader_cache*, whose fields Fluxion RHI's
+    /// fx_rhi_shader_cache starts with, so a device's cache serves here too; 0 for nowhere.</summary>
+    public nint DxilCache { get; init; }
 }
 
 /// <summary>
@@ -132,7 +135,7 @@ public sealed class CompiledShader
 
 public static unsafe class ShaderCompiler
 {
-    public const uint AbiVersion = 2;
+    public const uint AbiVersion = 3;
     public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58;
 
     public static uint NativeAbiVersion => fx_shader_abi_version();
@@ -155,6 +158,7 @@ public static unsafe class ShaderCompiler
             bindless_set = options.BindlessSet,
             debug_names = options.DebugNames ? 1u : 0u,
             depth_only = options.DepthOnly ? 1u : 0u,
+            dxil_cache = (void*)options.DxilCache,
         };
         byte[]? dxcDirectory = options.DxcDirectory == null ? null : Encoding.UTF8.GetBytes(options.DxcDirectory + "\0");
         var heap = new fx_shader_allocator { realloc_fn = &Heap };

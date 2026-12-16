@@ -24,7 +24,7 @@ import libc;
 
 // ------------------------------------------------------------------- C ABI
 
-const uint ABI_VERSION = 2;
+const uint ABI_VERSION = 3;
 
 const uint GLSL_330 = 0;
 const uint GLSL_ES_300 = 1;
@@ -69,11 +69,28 @@ struct Allocator
 	void* context;
 }
 
+alias CacheLoadFn = fn bool(void* context, char* key, void** bytes, usz* size);
+alias CacheReleaseFn = fn void(void* context, void* bytes);
+alias CacheStoreFn = fn void(void* context, char* key, void* bytes, usz size);
+
+<*
+ Where the DXIL DXC wrote is kept between compiles, under a 32-byte key of
+ what DXC was given: Fluxion RHI's ShaderCache starts with the same fields.
+ Bytes load gives stay the cache's until release (which may be null).
+*>
+struct Cache
+{
+	void* context;
+	CacheLoadFn load;
+	CacheReleaseFn release;
+	CacheStoreFn store;
+}
+
 <*
  Which targets to write (bit n for target n; 0 checks only), the SPIR-V
  descriptor sets, names, a depth-only fragment stage, the sets of writable
- resources and of tables, and the folder DXC is in (null: beside the
- library).
+ resources and of tables, the folder DXC is in (null: beside the library)
+ and where DXIL is kept (null: nowhere).
 *>
 struct Options
 {
@@ -85,6 +102,7 @@ struct Options
 	uint storage_set;
 	uint bindless_set;
 	ZString dxc_directory;
+	Cache* dxil_cache;
 }
 
 struct CString

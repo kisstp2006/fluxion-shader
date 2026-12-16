@@ -23,6 +23,7 @@ internal static unsafe partial class Native
     {
         internal uint targets, uniform_set, texture_set, debug_names, depth_only, storage_set, bindless_set;
         internal byte* dxc_directory;
+        internal void* dxil_cache;
     }
 
     [StructLayout(LayoutKind.Sequential)]

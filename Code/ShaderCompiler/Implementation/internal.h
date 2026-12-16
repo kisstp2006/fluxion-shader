@@ -383,8 +383,8 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
                            size_t *count, const char **reason);
 /* One stage's HLSL 6.6 as DXIL, by DXC: the bytes in `keep`, or null with
    *reason, which may be DXC's own words in `keep`. */
-const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, size_t *count,
-                         const char **reason);
+const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, const fx_shader_cache *cache,
+                         size_t *count, const char **reason);
 
 /* Numbers as the source writes them. */
 bool parse_f32(Str s, float *out);

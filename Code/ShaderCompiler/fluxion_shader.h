@@ -29,6 +29,7 @@
 #ifndef FLUXION_SHADER_H
 #define FLUXION_SHADER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -46,7 +47,7 @@
 extern "C" {
 #endif
 
-#define FX_SHADER_ABI_VERSION 2u
+#define FX_SHADER_ABI_VERSION 3u
 
 typedef enum fx_shader_status {
     FX_SHADER_OK = 0,
@@ -122,6 +123,20 @@ typedef enum fx_shader_image_format {
     FX_SHADER_IMAGE_FORMAT_COUNT
 } fx_shader_image_format;
 
+/* Where a program keeps the DXIL DXC wrote, which takes it a second or more
+   for a large stage, so that the same stage compiled again is read back: under
+   a SHA-256 of what DXC is given (the stage's HLSL 6.6, its shader model and
+   DXC's arguments). Its fields are those Fluxion RHI's fx_rhi_shader_cache
+   starts with, so one cache can be handed to both. The hooks are called from
+   the thread that compiles, which may be any. */
+typedef struct fx_shader_cache {
+    void *context;
+    /* The bytes under key, which stay the cache's until release; false: none. */
+    bool (*load)(void *context, const uint8_t key[32], const void **bytes, size_t *size);
+    void (*release)(void *context, const void *bytes); /* may be NULL */
+    void (*store)(void *context, const uint8_t key[32], const void *bytes, size_t size);
+} fx_shader_cache;
+
 typedef struct fx_shader_options {
     /* FX_SHADER_TARGET_BIT of each target to write; 0 checks the source
        and writes nothing, which is what an editor wants for its problems. */
@@ -144,10 +159,12 @@ typedef struct fx_shader_options {
     /* DXIL: the folder dxcompiler.dll and dxil.dll are in, UTF-8; null for
        the one this library is in, then wherever Windows looks. */
     const char *dxc_directory;
+    /* DXIL: where what DXC wrote is kept between compiles; null for nowhere. */
+    const fx_shader_cache *dxil_cache;
 } fx_shader_options;
 
 /* The four targets of every shader, the sets 0, 1, 2 and 3, no names, a
-   colour, DXC beside this library. */
+   colour, DXC beside this library, no cache. */
 FX_SHADER_API fx_shader_options fx_shader_default_options(void);
 
 typedef struct fx_shader_string {

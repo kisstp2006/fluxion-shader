@@ -2,7 +2,8 @@
 /* The C API from C: the sprite shader compiled to every target and to one,
    its numbers read, a mistake reported, a refusing allocator survived; and
    a compute shader, the file the first argument names, compiled to the
-   targets that say it - to DXIL too when the second names DXC's folder. */
+   targets that say it - to DXIL too when the second names DXC's folder,
+   and that DXIL kept in a cache and read back from it. */
 #include "fluxion_test.h"
 #include "fluxion_shader.h"
 
@@ -228,6 +229,69 @@ static void compute(const char *source, size_t length, const char *dxc) {
     fx_shader_free(m);
 }
 
+/* A cache of one entry that counts what it is asked. */
+typedef struct one_entry {
+    uint8_t key[32];
+    uint8_t *bytes;
+    size_t size;
+    int hits, stores;
+} one_entry;
+
+static bool entry_load(void *context, const uint8_t key[32], const void **bytes, size_t *size) {
+    one_entry *entry = context;
+    if (!entry->bytes || memcmp(entry->key, key, 32) != 0) return false;
+    entry->hits++;
+    *bytes = entry->bytes, *size = entry->size;
+    return true;
+}
+
+static void entry_store(void *context, const uint8_t key[32], const void *bytes, size_t size) {
+    one_entry *entry = context;
+    free(entry->bytes);
+    entry->bytes = malloc(size);
+    if (!entry->bytes) return;
+    memcpy(entry->key, key, 32), memcpy(entry->bytes, bytes, size);
+    entry->size = size, entry->stores++;
+}
+
+/* The compute stage's DXIL with the cache given; its bytes copied out, or
+   null where it did not compile. */
+static uint8_t *dxil_with(const char *source, size_t length, const char *dxc, const fx_shader_cache *cache, size_t *size) {
+    fx_shader_options options = fx_shader_default_options();
+    options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_DXIL), options.dxc_directory = dxc, options.dxil_cache = cache;
+    const fx_shader_module *m = NULL;
+    if (fx_shader_compile(source, length, &options, &allocator, &m) != FX_SHADER_OK || !m) return NULL;
+    const fx_shader_output *dxil = &m->outputs[FX_SHADER_DXIL];
+    uint8_t *copy = dxil->compute_length ? malloc(dxil->compute_length) : NULL;
+    if (copy) memcpy(copy, dxil->compute, dxil->compute_length);
+    *size = dxil->compute_length;
+    fx_shader_free(m);
+    return copy;
+}
+
+static void dxil_kept(const char *source, size_t length, const char *dxc) {
+    one_entry entry = { 0 };
+    fx_shader_cache cache = { &entry, entry_load, NULL, entry_store };
+    size_t plain_size = 0, first_size = 0, again_size = 0, mended_size = 0;
+    uint8_t *plain = dxil_with(source, length, dxc, NULL, &plain_size);
+    uint8_t *first = dxil_with(source, length, dxc, &cache, &first_size);
+    FX_CHECK(plain && first && entry.stores == 1 && entry.hits == 0);
+    FX_CHECK(first && plain && first_size == plain_size && memcmp(first, plain, plain_size) == 0);
+    uint8_t *again = dxil_with(source, length, dxc, &cache, &again_size);
+    FX_CHECK(again && entry.hits == 1 && entry.stores == 1 && again_size == plain_size && memcmp(again, plain, plain_size) == 0);
+    /* What is under the key and is not DXIL is compiled again, in its place. */
+    if (entry.bytes) memcpy(entry.bytes, "nope", 4);
+    uint8_t *mended = dxil_with(source, length, dxc, &cache, &mended_size);
+    FX_CHECK(mended && entry.stores == 2 && mended_size == plain_size && memcmp(mended, plain, plain_size) == 0);
+    /* Each stage of another shader is a key of its own: the sprites' two are compiled and kept. */
+    fx_shader_options options = fx_shader_default_options();
+    options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_DXIL), options.dxc_directory = dxc, options.dxil_cache = &cache;
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(sprites, sizeof sprites - 1, &options, &allocator, &m) == FX_SHADER_OK && entry.stores == 4);
+    if (m) fx_shader_free(m);
+    free(plain), free(first), free(again), free(mended), free(entry.bytes);
+}
+
 int main(int argc, char **argv) {
     FX_CHECK(fx_shader_abi_version() == FX_SHADER_ABI_VERSION);
     every_target();
@@ -240,6 +304,7 @@ int main(int argc, char **argv) {
     FX_CHECK(particles != NULL);
     if (particles) {
         compute(particles, length, argc > 2 ? argv[2] : NULL);
+        if (argc > 2) dxil_kept(particles, length, argv[2]);
         refusals(particles, length, FX_SHADER_MODERN_TARGETS);
         free(particles);
     }

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: BSL-1.0
 // The C# binding: the sprite shader to every target and to one, a mistake,
 // the tokens, and a compute shader of the corpus to the targets that say it,
-// DXIL too when DXC is beside the library. Run with `zig build test-managed`.
+// DXIL too when DXC is beside the library, and that DXIL kept in a cache and
+// read back from it. Run with `zig build test-managed`.
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Fluxion.ShaderCompiler;
 
-static class Program
+static unsafe class Program
 {
     static int checks;
 
@@ -97,8 +100,50 @@ static class Program
         Check(compute.Buffers is [{ Name: "particles", Writable: true, Type: ShaderType.Void, StructName: "Particle", Stride: 48 }, { Name: "forces", Slot: 1, Writable: false, Type: ShaderType.Vec4, Stride: 16 }], "buffers");
         Check(compute.Buffers[0].Fields is [_, { Offset: 16 }, { Offset: 32 }, { Name: "seed", Type: ShaderType.Uint, Offset: 36 }], "struct fields");
         if (dxc) Check(compute[ShaderTarget.Dxil].Bytes(ShaderStage.Compute) is [(byte)'D', (byte)'X', (byte)'B', (byte)'C', ..], "dxil container");
+        if (dxc) DxilKept(particles, compute[ShaderTarget.Dxil].Bytes(ShaderStage.Compute)!);
 
         var glsl = ShaderCompiler.Compile(particles);
         Check(glsl.Status == ShaderStatus.CompileFailed && glsl.Log.Contains("the glsl_330 target cannot say a compute stage"), "glsl refuses it");
+    }
+
+    /// <summary>The compute stage's DXIL through a cache of one entry: stored the first time, read back the second.</summary>
+    static void DxilKept(string particles, byte[] plain)
+    {
+        var cache = (nint*)NativeMemory.AllocZeroed(4, (nuint)sizeof(nint));
+        cache[1] = (nint)(delegate* unmanaged[Cdecl]<void*, byte*, void**, nuint*, byte>)&EntryLoad;
+        cache[3] = (nint)(delegate* unmanaged[Cdecl]<void*, byte*, void*, nuint, void>)&EntryStore;
+        var options = new ShaderOptions { Targets = ShaderTargets.Dxil, DxilCache = (nint)cache };
+        var first = ShaderCompiler.Compile(particles, options)[ShaderTarget.Dxil].Bytes(ShaderStage.Compute)!;
+        Check(entryStores == 1 && entryHits == 0 && first.SequenceEqual(plain), "dxil stored once, as compiled");
+        var again = ShaderCompiler.Compile(particles, options)[ShaderTarget.Dxil].Bytes(ShaderStage.Compute)!;
+        Check(entryStores == 1 && entryHits == 1 && again.SequenceEqual(plain), "dxil read back from the cache");
+        NativeMemory.Free(entryBytes);
+        NativeMemory.Free(cache);
+    }
+
+    static readonly byte[] entryKey = new byte[32];
+    static byte* entryBytes;
+    static nuint entrySize;
+    static int entryHits, entryStores;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static byte EntryLoad(void* context, byte* key, void** bytes, nuint* size)
+    {
+        if (entryBytes == null || !new ReadOnlySpan<byte>(key, 32).SequenceEqual(entryKey)) return 0;
+        entryHits++;
+        *bytes = entryBytes;
+        *size = entrySize;
+        return 1;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void EntryStore(void* context, byte* key, void* bytes, nuint size)
+    {
+        NativeMemory.Free(entryBytes);
+        entryBytes = (byte*)NativeMemory.Alloc(size);
+        new ReadOnlySpan<byte>(bytes, (int)size).CopyTo(new Span<byte>(entryBytes, (int)size));
+        new ReadOnlySpan<byte>(key, 32).CopyTo(entryKey);
+        entrySize = size;
+        entryStores++;
     }
 }

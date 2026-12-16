@@ -411,6 +411,15 @@ beside the library, with their licences in `zig-out/licenses/dxc`;
 `-Ddxc=false` leaves them out. `Options.dxc_directory` says where they are;
 without it, beside the library, then wherever Windows looks.
 
+DXC takes a second or more over a large stage, and a program that compiles
+the same stages every time it starts pays that each time. `dxil_cache` in
+the options (`fx_shader_cache` from C) is where it keeps them instead: what
+DXC wrote is stored under a SHA-256 of the profile, DXC's settings and the
+stage's HLSL 6.6, and read back the next time the same is asked for, with
+no DXC loaded. Its fields are those Fluxion RHI's `fx_rhi_shader_cache`
+starts with, so a program hands one cache to both. Bytes under a key that
+are not a container are compiled again and stored over.
+
 None of this is for a shipped game. The compiler runs when the game is
 built: the cache keeps each stage's DXIL and SPIR-V, and the game hands those
 bytes to Direct3D 12 and to Vulkan as they are, with no compiler, DXC or
@@ -422,10 +431,10 @@ targets ran.
 
 `Code/ShaderCompiler/fluxion_shader.h` is the whole API: `fx_shader_compile`
 takes the source, an `fx_shader_options` (the target bits, the SPIR-V sets,
-names, depth only, and where DXC is) and an allocator, and gives a module -
+names, depth only, where DXC is and where DXIL is kept) and an allocator, and gives a module -
 every target asked for, each stage of each, the reflection, the log and the
 problems as data - that one `fx_shader_free` gives back. `FX_SHADER_ABI_VERSION`
-is 2. Every Zig, C# and C3 call is this one, so they
+is 3. Every Zig, C# and C3 call is this one, so they
 all write the same bytes for the same source.
 
 ```c

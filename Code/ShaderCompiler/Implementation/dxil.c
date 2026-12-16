@@ -5,14 +5,16 @@
    library needs them; DXIL is written on Windows only. It is shader model
    6.5's: nothing the text says needs more, and 6.5 is what Fluxion RHI's
    Direct3D 12 backend asks a card for and what Windows 10's own Direct3D
-   12 runs. */
+   12 runs. What DXC wrote is kept in the options' dxil_cache, where there
+   is one, under a SHA-256 of what it was given: Windows' own, from
+   bcrypt.dll. */
 #include "internal.h"
 
 #ifndef _WIN32
 
-const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, size_t *count,
-                         const char **reason) {
-    (void)c, (void)hlsl, (void)length, (void)stage, (void)directory, (void)count;
+const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, const fx_shader_cache *cache,
+                         size_t *count, const char **reason) {
+    (void)c, (void)hlsl, (void)length, (void)stage, (void)directory, (void)cache, (void)count;
     *reason = "DXIL is written on Windows, where DXC runs";
     return 0;
 }
@@ -31,7 +33,8 @@ __declspec(dllimport) uint32_t WINAPI GetModuleFileNameW(void *module, wchar_t *
 __declspec(dllimport) int WINAPI MultiByteToWideChar(uint32_t page, uint32_t flags, const char *text, int length, wchar_t *wide,
                                                      int capacity);
 
-enum { LOAD_WITH_ALTERED_SEARCH_PATH = 0x8, MODULE_FROM_ADDRESS = 0x4, MODULE_UNCHANGED_REFCOUNT = 0x2, CODE_PAGE_UTF8 = 65001 };
+enum { LOAD_WITH_ALTERED_SEARCH_PATH = 0x8, LOAD_FROM_SYSTEM32 = 0x800, MODULE_FROM_ADDRESS = 0x4, MODULE_UNCHANGED_REFCOUNT = 0x2,
+       CODE_PAGE_UTF8 = 65001 };
 enum { PATH_CAPACITY = 1024, NAME_ROOM = 16 };
 
 typedef int32_t HResult;
@@ -129,6 +132,72 @@ static CreateInstance load_dxc(const char *directory) {
     return create_instance = create;
 }
 
+/* bcrypt.dll's hashing, as far as it is used: SHA-256 through its
+   pseudo-handle, which needs no provider opened. The library is loaded once
+   and kept; its functions are looked up for each key, so that threads that
+   compile at once share nothing of this file's. */
+typedef int32_t(WINAPI *CreateHash)(void *algorithm, void **hash, uint8_t *object, uint32_t object_size, const uint8_t *secret,
+                                    uint32_t secret_size, uint32_t flags);
+typedef int32_t(WINAPI *HashData)(void *hash, const uint8_t *input, uint32_t size, uint32_t flags);
+typedef int32_t(WINAPI *FinishHash)(void *hash, uint8_t *output, uint32_t size, uint32_t flags);
+typedef int32_t(WINAPI *DestroyHash)(void *hash);
+#define SHA256_ALGORITHM ((void *)(uintptr_t)0x41)
+
+typedef struct Hashing { CreateHash create; HashData data; FinishHash finish; DestroyHash destroy; void *hash; } Hashing;
+
+static bool start_hashing(Hashing *h) {
+    void *library = 0;
+    if (!GetModuleHandleExW(MODULE_UNCHANGED_REFCOUNT, L"bcrypt.dll", &library)) library = LoadLibraryExW(L"bcrypt.dll", 0, LOAD_FROM_SYSTEM32);
+    if (!library) return false;
+    void *create = GetProcAddress(library, "BCryptCreateHash"), *data = GetProcAddress(library, "BCryptHashData");
+    void *finish = GetProcAddress(library, "BCryptFinishHash"), *destroy = GetProcAddress(library, "BCryptDestroyHash");
+    if (!create || !data || !finish || !destroy) return false;
+    memcpy(&h->create, &create, sizeof create), memcpy(&h->data, &data, sizeof data);
+    memcpy(&h->finish, &finish, sizeof finish), memcpy(&h->destroy, &destroy, sizeof destroy);
+    h->hash = 0;
+    return h->create(SHA256_ALGORITHM, &h->hash, 0, 0, 0, 0, 0) >= 0;
+}
+
+static bool hash_part(Hashing *h, const void *bytes, size_t size) {
+    for (const uint8_t *at = bytes; size;) {
+        uint32_t part = size > 0x40000000u ? 0x40000000u : (uint32_t)size;
+        if (h->data(h->hash, at, part, 0) < 0) return false;
+        at += part, size -= part;
+    }
+    return true;
+}
+
+/* Shader model 6.5, for every stage alike; and what DXC is told beside the
+   entry point and the profile. Arrays of their own size, so that the key
+   takes them in whole. */
+static const wchar_t profiles[STAGE_COUNT][7] = { L"vs_6_5", L"ps_6_5", L"cs_6_5", L"as_6_5", L"ms_6_5" };
+static const wchar_t settings[][16] = { L"-O3", L"-HV", L"2021", L"-Qstrip_debug", L"-Qstrip_reflect" };
+enum { SETTING_COUNT = sizeof settings / sizeof *settings, ARGUMENT_COUNT = 4 + SETTING_COUNT };
+
+/* The key DXIL is kept under: a tag, the profile, DXC's settings and the
+   HLSL, so that what would compile differently is never found under it. */
+static bool dxil_key(int stage, const char *hlsl, size_t length, uint8_t key[32]) {
+    static const char tag[] = "fluxion-shader dxil 1";
+    Hashing h;
+    if (!start_hashing(&h)) return false;
+    bool hashed = hash_part(&h, tag, sizeof tag) && hash_part(&h, profiles[stage], sizeof profiles[stage]) &&
+                  hash_part(&h, settings, sizeof settings) && hash_part(&h, hlsl, length) && h.finish(h.hash, key, 32, 0) >= 0;
+    h.destroy(h.hash);
+    return hashed;
+}
+
+/* DXIL kept under key, copied into the module's memory; null for none. A
+   cache's bytes that are not a container are passed over and written anew. */
+static const uint8_t *kept_dxil(Ctx *c, const fx_shader_cache *cache, const uint8_t key[32], size_t *count) {
+    const void *bytes = 0;
+    size_t size = 0;
+    if (!cache->load(cache->context, key, &bytes, &size) || !bytes) return 0;
+    const uint8_t *out = size > 4 && memcmp(bytes, "DXBC", 4) == 0 ? arena_dup(c->keep, bytes, size) : 0;
+    if (cache->release) cache->release(cache->context, bytes);
+    if (out) *count = size;
+    return out;
+}
+
 /* DXC's messages, kept for the log. */
 static const char *kept_text(Ctx *c, Blob *blob) {
     const char *text = blob->v->pointer(blob);
@@ -141,10 +210,12 @@ static const char *kept_text(Ctx *c, Blob *blob) {
     return copy;
 }
 
-const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, size_t *count,
-                         const char **reason) {
-    /* Shader model 6.5, for every stage alike. */
-    static const wchar_t *const profiles[STAGE_COUNT] = { L"vs_6_5", L"ps_6_5", L"cs_6_5", L"as_6_5", L"ms_6_5" };
+const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, const char *directory, const fx_shader_cache *cache,
+                         size_t *count, const char **reason) {
+    uint8_t key[32];
+    bool keyed = cache && cache->load && cache->store && dxil_key(stage, hlsl, length, key);
+    const uint8_t *kept = keyed ? kept_dxil(c, cache, key, count) : 0;
+    if (kept) return kept;
     CreateInstance create = load_dxc(directory);
     if (!create) {
         *reason = "dxcompiler.dll and dxil.dll are neither in dxc_directory, beside this library nor where Windows looks";
@@ -155,11 +226,11 @@ const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, con
         *reason = "DXC would not start";
         return 0;
     }
-    const wchar_t *arguments[] = { L"-E", L"main", L"-T", profiles[stage], L"-O3", L"-HV", L"2021", L"-Qstrip_debug", L"-Qstrip_reflect" };
+    const wchar_t *arguments[ARGUMENT_COUNT] = { L"-E", L"main", L"-T", profiles[stage] };
+    for (int i = 0; i < SETTING_COUNT; i++) arguments[4 + i] = settings[i];
     Source source = { hlsl, length, CODE_PAGE_UTF8 };
     Result *result = 0;
-    HResult called = compiler->v->compile(compiler, &source, arguments, sizeof arguments / sizeof *arguments, 0, &result_interface,
-                                          (void **)&result);
+    HResult called = compiler->v->compile(compiler, &source, arguments, ARGUMENT_COUNT, 0, &result_interface, (void **)&result);
     compiler->v->release(compiler);
     if (called < 0 || !result) {
         *reason = "DXC would not compile";
@@ -172,6 +243,7 @@ const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, con
         size_t n = blob->v->size(blob);
         out = arena_dup(c->keep, blob->v->pointer(blob), n);
         *count = n;
+        if (out && keyed) cache->store(cache->context, key, out, n);
     } else {
         *reason = result->v->errors(result, &blob) >= 0 && blob ? kept_text(c, blob) : "DXC failed and said nothing";
     }

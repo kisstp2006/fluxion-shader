@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PackageId>Fluxion.ShaderCompiler</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Description>C# API for the Fluxion Shader C core: one shader source to GLSL, GLSL ES, HLSL, SPIR-V and DXIL.</Description>
     <!-- Where the shared library is: `zig build native` puts it in zig-out/bin (Windows) or zig-out/lib. -->
     <FluxionShaderNativeDir Condition="'$(FluxionShaderNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../zig-out/bin</FluxionShaderNativeDir>

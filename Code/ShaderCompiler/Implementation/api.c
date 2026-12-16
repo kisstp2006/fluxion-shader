@@ -15,7 +15,7 @@ typedef struct Owned {
 uint32_t fx_shader_abi_version(void) { return FX_SHADER_ABI_VERSION; }
 
 fx_shader_options fx_shader_default_options(void) {
-    fx_shader_options o = { FX_SHADER_ALL_TARGETS, 0, 1, 0, 0, 2, 3, 0 };
+    fx_shader_options o = { FX_SHADER_ALL_TARGETS, 0, 1, 0, 0, 2, 3, 0, 0 };
     return o;
 }
 
@@ -142,7 +142,7 @@ static const void *emit_stage(Ctx *c, const Program *p, const fx_shader_options 
         text->n = 0;
         emit_hlsl(p, stage, 66, text);
         *kind = FX_SHADER_OUTPUT_BYTES;
-        out = oom(c) ? 0 : emit_dxil(c, text->p, text->n, stage, options->dxc_directory, n, &reason);
+        out = oom(c) ? 0 : emit_dxil(c, text->p, text->n, stage, options->dxc_directory, options->dxil_cache, n, &reason);
         break;
     default: {
         text->n = 0;

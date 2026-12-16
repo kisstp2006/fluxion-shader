@@ -187,6 +187,7 @@ pub fn compileWith(
         .storage_set = options.binding.storage_set,
         .bindless_set = options.binding.bindless_set,
         .dxc_directory = if (options.dxc_directory) |d| d.ptr else null,
+        .dxil_cache = null,
     });
     errdefer c.fx_shader_free(handle);
     const m = handle.*;
