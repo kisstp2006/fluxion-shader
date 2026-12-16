@@ -22,7 +22,13 @@ void emit_glsl(const Program *p, int stage, bool es, Buf *w) {
         put(w, ";\n");
     }
     if (p->nvaryings) put_c(w, '\n');
-    if (stage == WHERE_FRAGMENT && !p->depth_only) put(w, "out vec4 fluxion_target;\n\n");
+    /* A second colour needs both outputs placed: GLSL ES leaves none to the linker once there are two. */
+    if (stage == WHERE_FRAGMENT && !p->depth_only) {
+        if (writes_to(&p->stages[WHERE_FRAGMENT].body, BIND_TARGET1))
+            put(w, "layout(location = 0) out vec4 fluxion_target;\nlayout(location = 1) out vec4 fluxion_target1;\n\n");
+        else
+            put(w, "out vec4 fluxion_target;\n\n");
+    }
     for (uint32_t i = 0; i < p->nblocks; i++) {
         const Block *b = &p->blocks[i];
         put(w, "layout(std140) uniform ");

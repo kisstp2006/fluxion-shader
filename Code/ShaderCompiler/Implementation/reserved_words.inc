@@ -27,6 +27,7 @@
     "roundEven", "row_major", "rsqrt", "sample", "sampler", "shared", "short", "sign", "signed", "sin",
     "sinh", "sizeof", "smooth", "smoothstep", "snorm", "sqrt", "stateblock", "stateblock_state", "static",
     "static_cast", "step", "string", "struct", "subroutine", "superp", "switch", "tan", "tanh", "target",
+    "target1",
     "tbuffer", "technique", "technique10", "technique11", "template", "texelFetch", "texelFetchOffset",
     "texture", "texture1D", "texture2D", "texture3D", "textureCube", "textureGather", "textureGatherOffset",
     "textureGatherOffsets", "textureGrad", "textureGradOffset", "textureLod", "textureLodOffset",

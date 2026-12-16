@@ -626,10 +626,10 @@ static int name_expr(S *s, Expr *e) {
         if (s->where != WHERE_VERTEX) return R(e->offset, "`position` belongs to the vertex stage"), T_VOID;
         return e->bind = BIND_POSITION, T_VEC4;
     }
-    if (str_is(t, "target")) {
-        if (s->where != WHERE_FRAGMENT) return R(e->offset, "`target` belongs to the fragment stage"), T_VOID;
-        if (p->depth_only) return R(e->offset, "this shader gives no colour - it was compiled depth only - so there is no `target`"), T_VOID;
-        return e->bind = BIND_TARGET, T_VEC4;
+    if (str_is(t, "target") || str_is(t, "target1")) {
+        if (s->where != WHERE_FRAGMENT) return R(e->offset, "`%S` belongs to the fragment stage", t), T_VOID;
+        if (p->depth_only) return R(e->offset, "this shader gives no colour - it was compiled depth only - so there is no `%S`", t), T_VOID;
+        return e->bind = t.n == 6 ? BIND_TARGET : BIND_TARGET1, T_VEC4;
     }
     if (str_is(t, "vertex_index") || str_is(t, "instance_index")) {
         if (s->where != WHERE_VERTEX) return R(e->offset, "`%S` belongs to the vertex stage", t), T_VOID;
@@ -1090,7 +1090,7 @@ static bool is_assignable(S *s, Expr *target) {
     const Expr *base = base_of(target, true);
     if (base->kind != E_NAME) return R(target->offset, "this is a value, and a value cannot be assigned to"), false;
     switch (base->bind) {
-    case BIND_LOCAL: case BIND_PRIVATE: case BIND_POSITION: case BIND_TARGET: case BIND_VARYING: case BIND_FRAG_DEPTH: return true;
+    case BIND_LOCAL: case BIND_PRIVATE: case BIND_POSITION: case BIND_TARGET: case BIND_TARGET1: case BIND_VARYING: case BIND_FRAG_DEPTH: return true;
     case BIND_IMAGE: case BIND_SHARED: case BIND_INDICES: case BIND_CULL_PRIMITIVE: return true;
     case BIND_BUFFER:
         if (s->p->buffers[base->a].writable) return true;

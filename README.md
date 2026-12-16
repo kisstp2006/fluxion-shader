@@ -216,6 +216,7 @@ in it, until compiling the shader takes seconds.
 | uniforms, textures, constants | read | read |
 | `position` | write, and it must | — |
 | `target` | — | write, and it must - unless compiled `depth_only` |
+| `target1` | — | write, if the pass draws a second colour attachment |
 | `vertex_index`, `instance_index` | read | — |
 | `discard` | — | yes |
 
@@ -503,6 +504,7 @@ four-aligned, so `words.vertexBytes()` goes straight to
 | `varying t x` | an `Output` in the vertex module and an `Input` in the fragment module, `Location` = its position in the declaration list, from 0 |
 | `position` | an `Output` `vec4`, `BuiltIn Position` |
 | `target` | an `Output` `vec4`, `Location 0` |
+| `target1` | an `Output` `vec4`, `Location 1`, declared only where it is written |
 | `vertex_index`, `instance_index` | an `Input` `int`, `BuiltIn VertexIndex`, `InstanceIndex` |
 | `discard` | `OpKill` |
 

@@ -223,6 +223,21 @@ test "attributes are inputs at their locations, varyings are matched by position
     try testing.expectEqual(output, fragment.storageClass(fragment.idOf("fluxion_target").?).?);
 }
 
+test "a second colour is an output at location 1, and only where it is written" {
+    var module = try compileSpirv(corpus.two_targets, named(spirv_only));
+    defer module.deinit();
+    const fragment: Reader = .{ .words = module.output(.spirv_vulkan).words.fragment };
+    const output = @backingInt(op.StorageClass.output);
+    try expectDecoration(fragment, "fluxion_target", .location, 0);
+    try expectDecoration(fragment, "fluxion_target1", .location, 1);
+    try testing.expectEqual(output, fragment.storageClass(fragment.idOf("fluxion_target1").?).?);
+
+    var one = try compileSpirv(corpus.sprites, named(spirv_only));
+    defer one.deinit();
+    const single: Reader = .{ .words = one.output(.spirv_vulkan).words.fragment };
+    try testing.expectEqual(@as(?u32, null), single.idOf("fluxion_target1"));
+}
+
 test "an integer that crosses stages is flat, and a float is not" {
     var module = try compileSpirv(corpus.flat_varying, named(spirv_only));
     defer module.deinit();

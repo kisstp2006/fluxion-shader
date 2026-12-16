@@ -55,6 +55,7 @@ static void name(E *e, const Expr *x) {
         switch (x->bind) {
         case BIND_POSITION: put(w, "gl_Position"); return;
         case BIND_TARGET: put(w, "fluxion_target"); return;
+        case BIND_TARGET1: put(w, "fluxion_target1"); return;
         case BIND_VERTEX_INDEX: put(w, "gl_VertexID"); return;
         case BIND_INSTANCE_INDEX: put(w, "gl_InstanceID"); return;
         case BIND_FRAG_DEPTH: put(w, "gl_FragDepth"); return;
@@ -67,6 +68,7 @@ static void name(E *e, const Expr *x) {
         case BIND_VARYING: put(w, e->stage == WHERE_VERTEX ? "fluxion_out." : "fluxion_in."); break;
         case BIND_POSITION: put(w, "fluxion_out.fluxion_position"); return;
         case BIND_TARGET: put(w, "fluxion_target"); return;
+        case BIND_TARGET1: put(w, "fluxion_target1"); return;
         case BIND_VERTEX_INDEX: put(w, "((int)fluxion_in.fluxion_vertex_index)"); return;
         case BIND_INSTANCE_INDEX: put(w, "((int)fluxion_in.fluxion_instance_index)"); return;
         case BIND_FRAG_DEPTH: put(w, "fluxion_depth"); return;

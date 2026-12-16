@@ -225,7 +225,8 @@ enum {
     BIND_FRONT_FACING,
     BIND_BUFFER, BIND_IMAGE, BIND_SHARED, BIND_PAYLOAD,
     BIND_GLOBAL_ID, BIND_GROUP_ID, BIND_LOCAL_ID, BIND_LOCAL_INDEX, /* a group's thread, in that order */
-    BIND_INDICES, BIND_CULL_PRIMITIVE                               /* a mesh stage's primitives */
+    BIND_INDICES, BIND_CULL_PRIMITIVE,                              /* a mesh stage's primitives */
+    BIND_TARGET1                                                    /* the fragment stage's second colour */
 };
 enum { CALL_UNRESOLVED, CALL_BUILTIN, CALL_CONSTRUCT, CALL_USER };
 

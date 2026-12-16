@@ -114,6 +114,28 @@ static void one_target(void) {
     fx_shader_free(m);
 }
 
+/* A second colour: both outputs placed in GLSL, SV_TARGET1 in HLSL; outside the fragment stage it is refused. */
+static void two_targets(void) {
+    static const char two[] =
+        "varying vec2 uv;\n"
+        "vertex { uv = vec2(0.0); position = vec4(0.0); }\n"
+        "fragment { target = vec4(uv, 0.0, 1.0); target1 = vec4(1.0); }\n";
+    fx_shader_options options = fx_shader_default_options();
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(two, sizeof two - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    FX_CHECK(has(&m->outputs[FX_SHADER_GLSL_330], 1, "layout(location = 1) out vec4 fluxion_target1;"));
+    FX_CHECK(has(&m->outputs[FX_SHADER_GLSL_ES_300], 1, "layout(location = 0) out vec4 fluxion_target;"));
+    FX_CHECK(has(&m->outputs[FX_SHADER_HLSL_50], 1, "float4 fluxion_target1 : SV_TARGET1;"));
+    fx_shader_free(m);
+
+    static const char misplaced[] = "vertex { target1 = vec4(1.0); position = vec4(0.0); }\nfragment { target = vec4(1.0); }\n";
+    FX_CHECK(fx_shader_compile(misplaced, sizeof misplaced - 1, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "`target1` belongs to the fragment stage") != NULL);
+    fx_shader_free(m);
+}
+
 static void mistakes(void) {
     static const char wrong[] = "vertex {\n    position = vec4(nothing);\n}\nfragment { target = vec4(1.0); }\n";
     fx_shader_options options = fx_shader_default_options();
@@ -296,6 +318,7 @@ int main(int argc, char **argv) {
     FX_CHECK(fx_shader_abi_version() == FX_SHADER_ABI_VERSION);
     every_target();
     one_target();
+    two_targets();
     mistakes();
     tokens();
     refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);

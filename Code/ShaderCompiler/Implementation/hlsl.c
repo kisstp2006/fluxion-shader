@@ -336,21 +336,28 @@ void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *w) {
     }
     Body fragment = p->stages[WHERE_FRAGMENT].body;
     bool gives_depth = stage == WHERE_FRAGMENT && writes_to(&fragment, BIND_FRAG_DEPTH);
+    bool gives_second = stage == WHERE_FRAGMENT && !p->depth_only && writes_to(&fragment, BIND_TARGET1);
     const char *facing = stage == WHERE_FRAGMENT && in_body(fragment, BIND_FRONT_FACING, 0) ? ", bool fluxion_front_facing : SV_IsFrontFace" : "";
     if (stage == WHERE_VERTEX) {
         put(w, "FluxionVaryings main(FluxionInput fluxion_in) {\n    FluxionVaryings fluxion_out;\n");
         text_body(e, vertex);
         put(w, "    return fluxion_out;\n}\n");
-    } else if (gives_depth) {
+    } else if (gives_depth || gives_second) {
+        /* The second colour starts at nought, so a path that leaves it alone writes something FXC calls set. */
         put(w, "struct FluxionFragmentOutput {\n");
         if (!p->depth_only) put(w, "    float4 fluxion_target : SV_TARGET;\n");
-        PUT(w, "    float fluxion_depth : SV_DEPTH;\n};\n\nFluxionFragmentOutput main(FluxionVaryings fluxion_in", facing, ") {\n");
+        if (gives_second) put(w, "    float4 fluxion_target1 : SV_TARGET1;\n");
+        if (gives_depth) put(w, "    float fluxion_depth : SV_DEPTH;\n");
+        PUT(w, "};\n\nFluxionFragmentOutput main(FluxionVaryings fluxion_in", facing, ") {\n");
         if (!p->depth_only) put(w, "    float4 fluxion_target;\n");
-        put(w, "    float fluxion_depth = fluxion_in.fluxion_position.z;\n");
+        if (gives_second) put(w, "    float4 fluxion_target1 = float4(0.0, 0.0, 0.0, 0.0);\n");
+        if (gives_depth) put(w, "    float fluxion_depth = fluxion_in.fluxion_position.z;\n");
         text_body(e, fragment);
         put(w, "    FluxionFragmentOutput fluxion_out;\n");
         if (!p->depth_only) put(w, "    fluxion_out.fluxion_target = fluxion_target;\n");
-        put(w, "    fluxion_out.fluxion_depth = fluxion_depth;\n    return fluxion_out;\n}\n");
+        if (gives_second) put(w, "    fluxion_out.fluxion_target1 = fluxion_target1;\n");
+        if (gives_depth) put(w, "    fluxion_out.fluxion_depth = fluxion_depth;\n");
+        put(w, "    return fluxion_out;\n}\n");
     } else if (p->depth_only) {
         PUT(w, "void main(FluxionVaryings fluxion_in", facing, ") {\n");
         text_body(e, fragment);

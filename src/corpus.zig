@@ -47,6 +47,7 @@ pub const all = [_]Shader{
     .{ .name = "volume", .source = volume },
     .{ .name = "layered", .source = layered },
     .{ .name = "biased", .source = biased },
+    .{ .name = "two targets", .source = two_targets },
 };
 
 /// How many of `all` the golden hashes cover.
@@ -736,6 +737,27 @@ pub const biased =
     \\
     \\fragment {
     \\    target = sample_bias(picture, uv * 4.0, knobs.x) + sample_bias(picture, uv, -1.0) * 0.5;
+    \\}
+;
+
+/// A second colour, written on one path only: both outputs placed in GLSL, a
+/// second `SV_TARGET` that starts at nought in HLSL, `Location 1` in SPIR-V.
+pub const two_targets =
+    \\attribute vec2 corner : 0;
+    \\varying vec2 uv;
+    \\texture2d picture : 0;
+    \\
+    \\vertex {
+    \\    uv = corner;
+    \\    position = vec4(corner * 2.0 - vec2(1.0), 0.0, 1.0);
+    \\}
+    \\
+    \\fragment {
+    \\    vec4 seen = sample(picture, uv);
+    \\    target = seen;
+    \\    if (seen.a > 0.5) {
+    \\        target1 = vec4(uv, seen.a, 1.0);
+    \\    }
     \\}
 ;
 
