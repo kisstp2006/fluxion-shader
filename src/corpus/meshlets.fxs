@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Meshlets culled by a task stage, which hands the survivors to a mesh
 // stage through its payload: a wave packs them, a struct describes each,
 // and the mesh stage writes vertices, triangles and which to leave out.

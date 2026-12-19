@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* What the parts of the C core share: memory, the tree, the context. Not
    installed; include/fluxion_shader.h is the API. */
 #ifndef FX_SHADER_INTERNAL_H

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Writes into buffers every way the language has - a field, parts of a
 // vector, `-=` and `*=`, matrices, an atomic's old value, a loop whose
 // step is a buffer's - which HLSL stores as raw bytes at std430 offsets.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 <*
  Fluxion Shader for C3: one shader source compiled to GLSL 3.30, GLSL ES
  3.00, HLSL 5.0, SPIR-V, HLSL 6.6 and DXIL through the C core

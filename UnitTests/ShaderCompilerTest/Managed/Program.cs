@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The C# binding: the sprite shader to every target and to one, a mistake,
 // the tokens, and a compute shader of the corpus to the targets that say it,
 // DXIL too when DXC is beside the library, and that DXIL kept in a cache and

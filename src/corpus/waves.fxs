@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Every wave operation, in a compute stage, written to a buffer so that none
 // is thrown away.
 buffer uint results : 0;

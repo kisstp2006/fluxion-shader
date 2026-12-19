@@ -830,4 +830,4 @@ zig build examples              # every example of every library, in turn
 
 ## Licence
 
-`BSL-1.0`. See [LICENSE](LICENSE).
+`MIT OR Apache-2.0`, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

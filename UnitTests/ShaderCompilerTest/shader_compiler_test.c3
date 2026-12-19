@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The C3 module: the sprite shader to every target and to one, a mistake,
 // the tokens, a compute shader of the corpus to the targets that say it, and
 // DXIL read from a cache with no DXC loaded.

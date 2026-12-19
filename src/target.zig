@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The outputs, by number: which ones `compileWith` writes, and how SPIR-V
 //! and HLSL number what they bind. The numbers are the C core's

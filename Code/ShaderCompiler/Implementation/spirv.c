@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The tree, written out as SPIR-V for Vulkan: one module per stage.
    Capability Shader, Logical addressing, GLSL450 memory; varyings at
    Location = position in the declaration list; uniform blocks and textures

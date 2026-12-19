@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What GLSL the library writes, for a program that puts GLSL of its own
 //! beside it: the two dialects and their first lines. The emitter is the C

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The text the emitters wrote before the builtin table existed, as hashes.
 //!

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The tree as HLSL: for shader model 5.0, and for 6.6, which DXC compiles
    to DXIL. A vertex or fragment stage takes a struct and returns one, and
    the semantics tie the two ends together; a compute, task or mesh stage

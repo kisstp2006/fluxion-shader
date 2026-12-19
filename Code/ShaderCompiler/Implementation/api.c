@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The API: one source in, a module out; the tokens; numbers as the source
    writes them. */
 #include "internal.h"

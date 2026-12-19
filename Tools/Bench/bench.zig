@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CC0-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Compiling shaders, timed: the lexer on its own, the front end (lexing,
 //! parsing, checking) on its own, each target compiled alone, every target

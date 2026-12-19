@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Bools, mat2s and mat3s in buffers: a bool is a word, 0 or not, and a
 // matrix's columns lie as std430 lays them, a mat2's 8 bytes apart and a
 // mat3's 16 - as elements and as a struct's fields.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The language's types and builtins, as Zig sees them: the same numbers the
 //! C core (`Code/ShaderCompiler/fluxion_shader.h`) uses, with what a program

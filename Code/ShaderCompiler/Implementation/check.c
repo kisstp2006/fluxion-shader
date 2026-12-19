@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* What the tree means, and whether it means anything: every name resolved,
    every expression typed, every call matched. Errors are counted, not
    thrown; an expression that went wrong is `void`, and nothing built on it

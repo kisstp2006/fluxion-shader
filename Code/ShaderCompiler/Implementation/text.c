@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The walk of the tree both text targets share: statements and
    expressions, where GLSL and HLSL part named where it happens. */
 #include "internal.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The compute, task and mesh stages, and what they bind: buffers, images,
 //! shared memory, the payload and tables. What each target says of them,

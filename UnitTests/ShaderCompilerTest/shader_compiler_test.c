@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The C API from C: the sprite shader compiled to every target and to one,
    its numbers read, a mistake reported, a refusing allocator survived; and
    a compute shader, the file the first argument names, compiled to the

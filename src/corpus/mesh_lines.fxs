@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // A grid of lines from a mesh stage alone, without a task stage or a
 // vertex stage, with shared memory between its threads.
 uniform Grid : 0 {

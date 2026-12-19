@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Particles moved by forces: a writable buffer of structs, a readonly buffer
 // of vectors, a uniform block, and a group of 64 threads.
 struct Particle {

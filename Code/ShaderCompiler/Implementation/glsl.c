@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The tree as GLSL: 3.30 core for desktop OpenGL, 3.00 ES for WebGL 2;
    the two differ only in their first lines. */
 #include "internal.h"

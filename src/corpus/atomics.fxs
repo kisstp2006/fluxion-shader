@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Every atomic, on a buffer of ints and on shared uints, each giving back
 // what was there.
 buffer int totals : 0;

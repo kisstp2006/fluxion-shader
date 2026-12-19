@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Source into tokens: the C core's lexer (`fx_shader_tokenize`), with each
 //! token's bytes as a slice of the source. What `compile` reads, and what a

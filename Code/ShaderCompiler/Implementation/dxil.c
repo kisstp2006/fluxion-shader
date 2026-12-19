@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* HLSL 6.6 made DXIL by Microsoft's DXC: dxcompiler.dll compiles, and
    dxil.dll validates and signs what it writes, without which Direct3D 12
    refuses it. Both are loaded at the first use, so nothing else of the

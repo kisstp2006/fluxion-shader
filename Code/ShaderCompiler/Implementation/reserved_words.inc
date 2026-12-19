@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
     "AppendStructuredBuffer", "BlendState", "Buffer", "ByteAddressBuffer", "CompileShader", "ComputeShader",
     "ConsumeStructuredBuffer", "D3DCOLORtoUBYTE4", "DepthStencilState", "DepthStencilView", "DomainShader",
     "GeometryShader", "Hullshader", "InputPatch", "LineStream", "Load", "NULL", "OutputPatch", "PixelShader",

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // A picture's brightness counted into bins: shared memory, atomics on it and
 // on a buffer, barriers between, and an image read texel by texel.
 image2d rgba8 picture : 0;

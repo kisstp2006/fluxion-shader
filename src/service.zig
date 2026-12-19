@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What an editor asks about a shader being written: its colours, what is
 //! wrong with it, what it declares, what may be typed at the caret, what a

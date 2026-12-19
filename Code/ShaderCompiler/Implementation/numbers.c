@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSL-1.0 */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* Numbers as the source writes them, as Zig's parseFloat reads them. */
 #include "internal.h"
 
