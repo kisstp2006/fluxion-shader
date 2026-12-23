@@ -69,3 +69,74 @@ test "the text emitters write what they wrote before the builtin table" {
     }
     if (changed) return error.TestUnexpectedResult;
 }
+
+const NewerGolden = struct {
+    name: []const u8,
+    /// Every stage's HLSL 6.6, one after the other, and every stage's
+    /// SPIR-V; Wyhash with seed zero over the bytes.
+    hlsl_66: u64,
+    spirv: u64,
+};
+
+/// Every shader of the corpus, in its order.
+const newer = [_]NewerGolden{
+    .{ .name = "sprites", .hlsl_66 = 0xe0e8bae735d28853, .spirv = 0x484022216da0c034 },
+    .{ .name = "everything", .hlsl_66 = 0xf80e6396c5c17bbb, .spirv = 0x78f44d798e8e3431 },
+    .{ .name = "demo", .hlsl_66 = 0x9fe9e61ea1345c66, .spirv = 0x69258ee52c9bc06d },
+    .{ .name = "quad", .hlsl_66 = 0xdc5c73bbb3ea205b, .spirv = 0xc70ff5fb63808ecb },
+    .{ .name = "kitchen sink", .hlsl_66 = 0x8ecf013d9e8541e4, .spirv = 0xe78b10d5d209a296 },
+    .{ .name = "many varyings", .hlsl_66 = 0xcfd9b6fc39169cba, .spirv = 0x670ce4e6ecb925bf },
+    .{ .name = "loops and discard", .hlsl_66 = 0x7eb2acac851d706, .spirv = 0xf72de02d82b5e52f },
+    .{ .name = "matrix block", .hlsl_66 = 0xf05ca9a3ee5fa826, .spirv = 0x6a243a7cfa94d46b },
+    .{ .name = "index builtins", .hlsl_66 = 0xca83847ceb478d36, .spirv = 0x40df877a112ef142 },
+    .{ .name = "promotions", .hlsl_66 = 0xea035a37358cda40, .spirv = 0xecbf1759f6dff0ef },
+    .{ .name = "swizzle assignment", .hlsl_66 = 0x7af6464d21497e3e, .spirv = 0x5aab3be1880cc0bc },
+    .{ .name = "selects and constants", .hlsl_66 = 0x5bf756d56d78765d, .spirv = 0xc3baa6f0f2185c47 },
+    .{ .name = "vertex texture", .hlsl_66 = 0x1b2f2df81aac660d, .spirv = 0xf480034fac8286d },
+    .{ .name = "flat varying", .hlsl_66 = 0xbd96cbfa35595cb5, .spirv = 0x8470025b0d03a131 },
+    .{ .name = "derivative in a function", .hlsl_66 = 0x393ed3377eadd240, .spirv = 0x912cfeceaa1a89c },
+    .{ .name = "matrix attribute", .hlsl_66 = 0xa091fb994e18f5c5, .spirv = 0x1c6a87d5655c77e4 },
+    .{ .name = "loops without a condition", .hlsl_66 = 0x6ad66214ed721aea, .spirv = 0x238407a8226b07c6 },
+    .{ .name = "shadow map", .hlsl_66 = 0x635e5ed0224c20b8, .spirv = 0x853ebee81ccb1b2d },
+    .{ .name = "volume", .hlsl_66 = 0xbe83a37f777e4766, .spirv = 0x288faa80a8f15ee5 },
+    .{ .name = "layered", .hlsl_66 = 0x75267cb63be22fe0, .spirv = 0x61902ff032be4c6a },
+    .{ .name = "biased", .hlsl_66 = 0x558356611d5038ff, .spirv = 0x80c203a0bff04fa0 },
+    .{ .name = "two targets", .hlsl_66 = 0x20409da8aeea9422, .spirv = 0x6a8f705d2654dcf1 },
+    .{ .name = "particles", .hlsl_66 = 0x69ce3790417faa7e, .spirv = 0xcd643cf562c2bf82 },
+    .{ .name = "histogram", .hlsl_66 = 0x43eb53e98cab0910, .spirv = 0x2c5a83383907dd22 },
+    .{ .name = "images", .hlsl_66 = 0x56e0e2631543f36f, .spirv = 0xed16e4c7206985a1 },
+    .{ .name = "atomics", .hlsl_66 = 0xc81069d32cd1ad47, .spirv = 0xbbb352ddc1ff31cd },
+    .{ .name = "waves", .hlsl_66 = 0xf0e846dc747a0c04, .spirv = 0xae7be9ce029017c },
+    .{ .name = "meshlets", .hlsl_66 = 0x2e7556e57fd680cf, .spirv = 0x9a2c05edeeccdea6 },
+    .{ .name = "mesh lines", .hlsl_66 = 0xce025aa98b11c34c, .spirv = 0x484f925f18c9e46e },
+    .{ .name = "bindless", .hlsl_66 = 0x70a7492b380eeff6, .spirv = 0x3e39c29c46cc9bd4 },
+    .{ .name = "vertex pulling", .hlsl_66 = 0x71292faf935ef23e, .spirv = 0xe210d24480880a75 },
+    .{ .name = "buffer writes", .hlsl_66 = 0x84d2dcc0835e85f9, .spirv = 0x2f082e5ad8615fea },
+    .{ .name = "joints", .hlsl_66 = 0xb2a869db29a8ef00, .spirv = 0x8a36f4f667116abb },
+};
+
+test "every shader is the HLSL 6.6 and the SPIR-V it was" {
+    const shaders = corpus.all ++ corpus.modern;
+    var changed = newer.len != shaders.len;
+    for (shaders, 0..) |entry, at| {
+        var log: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer log.deinit();
+        var module = shader.compileWith(testing.allocator, entry.source, &log.writer, .{ .targets = .modern }) catch |err| {
+            std.debug.print("\n{s}: {s}\n", .{ entry.name, log.written() });
+            return err;
+        };
+        defer module.deinit();
+
+        var hlsl: std.hash.Wyhash = .init(0);
+        var spirv: std.hash.Wyhash = .init(0);
+        for (std.enums.values(shader.Stage)) |stage| {
+            hlsl.update(module.output(.hlsl_66).text.of(stage));
+            spirv.update(std.mem.sliceAsBytes(module.output(.spirv_vulkan).words.of(stage)));
+        }
+        const actual: NewerGolden = .{ .name = entry.name, .hlsl_66 = hlsl.final(), .spirv = spirv.final() };
+        if (at < newer.len and actual.hlsl_66 == newer[at].hlsl_66 and actual.spirv == newer[at].spirv) continue;
+        std.debug.print("\n    .{{ .name = \"{s}\", .hlsl_66 = 0x{x}, .spirv = 0x{x} }},", .{ entry.name, actual.hlsl_66, actual.spirv });
+        changed = true;
+    }
+    if (changed) return error.TestUnexpectedResult;
+}
