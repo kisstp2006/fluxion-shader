@@ -223,6 +223,7 @@ static void compute(const char *source, size_t length, const char *dxc) {
     FX_CHECK(m->stages == FX_SHADER_STAGE_BIT(FX_SHADER_COMPUTE));
     FX_CHECK(m->groups[FX_SHADER_COMPUTE].x == 64 && m->groups[FX_SHADER_COMPUTE].y == 1);
     FX_CHECK(m->spirv_version == 0x00010500u);
+    FX_CHECK(m->features == 0 && m->raytree_count == 0);
     FX_CHECK(m->buffer_count == 2);
     if (m->buffer_count == 2) {
         const fx_shader_buffer *particles = &m->buffers[0];
@@ -248,6 +249,27 @@ static void compute(const char *source, size_t length, const char *dxc) {
     if (!m) return;
     FX_CHECK(strstr(m->log.ptr, "the glsl_330 target cannot say a compute stage") != NULL);
     FX_CHECK(m->outputs[FX_SHADER_SPIRV_VULKAN].kind == FX_SHADER_OUTPUT_NONE);
+    fx_shader_free(m);
+}
+
+static void rays(const char *source, size_t length, const char *dxc) {
+    fx_shader_options options = fx_shader_default_options();
+    options.targets = FX_SHADER_MODERN_TARGETS;
+    if (dxc) options.targets |= FX_SHADER_TARGET_BIT(FX_SHADER_DXIL), options.dxc_directory = dxc;
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(source, length, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    FX_CHECK(m->features == FX_SHADER_FEATURE_RAYS);
+    FX_CHECK(m->raytree_count == 1 && strcmp(m->raytrees[0].name.ptr, "world") == 0 && m->raytrees[0].slot == 0);
+    FX_CHECK(m->spirv_version == 0x00010500u);
+    if (dxc) FX_CHECK(m->outputs[FX_SHADER_DXIL].compute_length > 4 && memcmp(m->outputs[FX_SHADER_DXIL].compute, "DXBC", 4) == 0);
+    fx_shader_free(m);
+
+    options.targets = FX_SHADER_TARGET_BIT(FX_SHADER_HLSL_50);
+    FX_CHECK(fx_shader_compile(source, length, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "the hlsl_50 target cannot say a ray query") != NULL);
+    FX_CHECK(m->features == 0 && m->raytree_count == 0);
     fx_shader_free(m);
 }
 
@@ -322,14 +344,22 @@ int main(int argc, char **argv) {
     mistakes();
     tokens();
     refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);
+    const char *dxc = argc > 3 ? argv[3] : NULL;
     size_t length = 0;
     char *particles = argc > 1 ? read_file(argv[1], &length) : NULL;
     FX_CHECK(particles != NULL);
     if (particles) {
-        compute(particles, length, argc > 2 ? argv[2] : NULL);
-        if (argc > 2) dxil_kept(particles, length, argv[2]);
+        compute(particles, length, dxc);
+        if (dxc) dxil_kept(particles, length, dxc);
         refusals(particles, length, FX_SHADER_MODERN_TARGETS);
         free(particles);
+    }
+    char *followed = argc > 2 ? read_file(argv[2], &length) : NULL;
+    FX_CHECK(followed != NULL);
+    if (followed) {
+        rays(followed, length, dxc);
+        refusals(followed, length, FX_SHADER_MODERN_TARGETS);
+        free(followed);
     }
     FX_CHECK(live == 0);
     return fx_test_result("fluxion-shader C tests");

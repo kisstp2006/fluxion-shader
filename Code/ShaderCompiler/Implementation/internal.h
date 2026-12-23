@@ -82,6 +82,8 @@ enum {
     T_TEXTURE2D, T_TEXTURE2D_SHADOW, T_TEXTURE3D, T_TEXTURE2D_ARRAY, T_TEXTURE_CUBE,
     T_IMAGE2D, T_IMAGE3D, T_IMAGE2D_ARRAY,
     T_SAMPLER, /* the table's samplers, `sampler samplers[];`: picked apart from its textures */
+    T_RAYTREE,   /* the triangles rays are followed through, `raytree world : 0;`: only `ray_begin` takes it */
+    T_RAY_QUERY, /* a ray being followed, a local: only the ray builtins take it */
     T_COUNT, /* the types the source names; what follows never has a value */
     T_STRUCT = T_COUNT, /* a buffer's element that is a struct: only its fields are read */
     T_BUFFER,           /* a buffer, by name or out of a table: only its elements are read */
@@ -99,6 +101,7 @@ bool ty_any_vector(int t);
 bool ty_matrix(int t);
 bool ty_texture(int t);
 static inline bool ty_bound(int t) { return ty_texture(t) || t == T_SAMPLER; } /* bound, never a value */
+static inline bool ty_ray(int t) { return t == T_RAYTREE || t == T_RAY_QUERY; } /* named to a ray builtin, never a value */
 bool ty_image(int t);
 bool ty_numeric(int t);
 int ty_base(int t);        /* the scalar it is made of */
@@ -119,14 +122,18 @@ static inline uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a
    and one table of textures and samplers, picked by separate indices, in
    HLSL space 1 (`t0` and `s0`) and the bindless set (samplers at binding 0,
    textures at 1), since Direct3D 12's sampler heap holds 2048 samplers and a
-   sampler a texture does not scale. */
+   sampler a texture does not scale. A raytree is after the images in the
+   storage set, and in HLSL a `t` of a space no other resource is in. */
 enum {
     STORAGE_BUFFER_SLOTS = 8,
     IMAGE_SLOTS = 4,
     IMAGE_BINDING_BASE = STORAGE_BUFFER_SLOTS,
     TABLE_SPACE = 1,
     TABLE_SAMPLER_BINDING = 0,
-    TABLE_TEXTURE_BINDING = 1
+    TABLE_TEXTURE_BINDING = 1,
+    RAYTREE_SLOTS = 1,
+    RAYTREE_BINDING_BASE = IMAGE_BINDING_BASE + IMAGE_SLOTS,
+    RAYTREE_SPACE = 2
 };
 
 /* What a writable image holds, as the source spells it: the components it
@@ -178,20 +185,27 @@ enum {
     B_WAVE_LANE_COUNT, B_WAVE_LANE_INDEX, B_WAVE_IS_FIRST_LANE, B_WAVE_ANY, B_WAVE_ALL, B_WAVE_BALLOT,
     B_WAVE_COUNT_BITS, B_WAVE_PREFIX_COUNT_BITS, B_WAVE_READ_FIRST, B_WAVE_READ_LANE, B_WAVE_SUM, B_WAVE_PRODUCT,
     B_WAVE_MIN, B_WAVE_MAX, B_WAVE_AND, B_WAVE_OR, B_WAVE_XOR, B_WAVE_PREFIX_SUM, B_WAVE_PREFIX_PRODUCT,
+    /* A ray: begun, taken on to its next candidate, a candidate kept, and
+       whether it met anything; then what is read of the hit it kept, and of
+       the candidate it is at, in the same order. */
+    B_RAY_BEGIN, B_RAY_NEXT, B_RAY_ACCEPT, B_RAY_MET,
+    B_RAY_DISTANCE, B_RAY_INSTANCE, B_RAY_GEOMETRY, B_RAY_TRIANGLE, B_RAY_CORNERS, B_RAY_FRONT,
+    B_CANDIDATE_DISTANCE, B_CANDIDATE_INSTANCE, B_CANDIDATE_GEOMETRY, B_CANDIDATE_TRIANGLE, B_CANDIDATE_CORNERS, B_CANDIDATE_FRONT,
     B_COUNT
 };
-/* The first builtin no GLSL has, and the first atomic, barrier and wave
+/* The first builtin no GLSL has, and the first atomic, barrier, wave and ray
    operation, by which a call is known for one. */
 enum { B_FIRST_NEW = B_BUFFER_LENGTH };
 static inline bool builtin_atomic(int b) { return b >= B_ATOMIC_ADD && b <= B_ATOMIC_COMPARE_EXCHANGE; }
 static inline bool builtin_barrier(int b) { return b >= B_GROUP_BARRIER && b <= B_ALL_BARRIER; }
 static inline bool builtin_wave(int b) { return b >= B_WAVE_LANE_COUNT && b <= B_WAVE_PREFIX_PRODUCT; }
+static inline bool builtin_ray(int b) { return b >= B_RAY_BEGIN && b <= B_CANDIDATE_FRONT; }
 /* How the arguments decide the result. */
 enum {
     TY_COMPONENTWISE, TY_UNIFORM_WIDTH, TY_REDUCE, TY_CROSS, TY_SAMPLE, TY_SAMPLE_LEVEL, TY_SAMPLE_COMPARE, TY_TEXEL_FETCH,
     TY_TEXTURE_SIZE, TY_MATRIX,
     TY_BUFFER_LENGTH, TY_IMAGE_SIZE, TY_ATOMIC, TY_NOTHING, TY_COUNTS, TY_WAVE_QUERY, TY_WAVE_VOTE, TY_WAVE_VALUE,
-    TY_WAVE_BITS
+    TY_WAVE_BITS, TY_RAY
 };
 /* How SPIR-V writes one: a GLSL.std.450 instruction, one by arity, a core
    opcode, or a short program of the emitter's. */
@@ -208,6 +222,13 @@ typedef struct Builtin {
 } Builtin;
 extern const Builtin builtins[B_COUNT];
 int builtin_find(Str name); /* -1 for none */
+
+/* The words `ray_begin`'s last argument is made of, `ray_first_hit |
+   ray_skip_back`, as bits: the numbers HLSL and SPIR-V both give them. */
+enum { RAY_ALL_SOLID = 0x1, RAY_ALL_CANDIDATES = 0x2, RAY_FIRST_HIT = 0x4, RAY_SKIP_BACK = 0x10, RAY_SKIP_FRONT = 0x20 };
+enum { RAY_WORD_COUNT = 5 };
+typedef struct RayWord { const char *name, *hlsl; uint8_t bit; } RayWord;
+extern const RayWord ray_words[RAY_WORD_COUNT];
 
 /* ------------------------------------------------------------------- tree */
 
@@ -226,7 +247,8 @@ enum {
     BIND_BUFFER, BIND_IMAGE, BIND_SHARED, BIND_PAYLOAD,
     BIND_GLOBAL_ID, BIND_GROUP_ID, BIND_LOCAL_ID, BIND_LOCAL_INDEX, /* a group's thread, in that order */
     BIND_INDICES, BIND_CULL_PRIMITIVE,                              /* a mesh stage's primitives */
-    BIND_TARGET1                                                    /* the fragment stage's second colour */
+    BIND_TARGET1,                                                   /* the fragment stage's second colour */
+    BIND_RAYTREE
 };
 enum { CALL_UNRESOLVED, CALL_BUILTIN, CALL_CONSTRUCT, CALL_USER };
 
@@ -236,7 +258,7 @@ struct Expr {
     bool is_float, is_unsigned, value; /* a number's; a boolean's */
     uint8_t bind, call;                /* a name's binding; a call's target */
     uint32_t offset;
-    uint32_t a, b;                     /* the binding's or the call's index (and a field's) */
+    uint32_t a, b;                     /* the binding's or the call's index (and a field's; `ray_begin`'s RAY_* bits) */
     Str text;                          /* a number's bytes, a name, a field, a callee */
     Expr *x, *y, *z;                   /* operands, base and index, cond/then/other */
     Expr **args;
@@ -305,20 +327,20 @@ typedef struct Stage {
    first of each is where a target that cannot say it points. */
 enum {
     USES_COMPUTE, USES_TASK, USES_MESH, USES_BUFFER, USES_IMAGE, USES_SHARED, USES_ATOMIC, USES_BARRIER, USES_WAVE,
-    USES_BINDLESS, USES_COUNT
+    USES_BINDLESS, USES_RAYS, USES_COUNT
 };
 #define USES(bit) (1u << (bit))
 /* What shader model 5.0 has none of. */
-#define USES_MODEL_6 (USES(USES_TASK) | USES(USES_MESH) | USES(USES_WAVE) | USES(USES_BINDLESS))
+#define USES_MODEL_6 (USES(USES_TASK) | USES(USES_MESH) | USES(USES_WAVE) | USES(USES_BINDLESS) | USES(USES_RAYS))
 extern const char *const uses_name[USES_COUNT];
 
 typedef struct Program {
-    Global *attributes, *varyings, *textures, *privates, *buffers, *images, *shared, *payload;
+    Global *attributes, *varyings, *textures, *privates, *buffers, *images, *shared, *payload, *raytrees;
     Block *blocks;
     Struct *structs;
     Constant *constants;
     Function *functions;
-    uint32_t nattributes, nvaryings, ntextures, nprivates, nbuffers, nimages, nshared, npayload, nblocks, nstructs,
+    uint32_t nattributes, nvaryings, ntextures, nprivates, nbuffers, nimages, nshared, npayload, nraytrees, nblocks, nstructs,
         nconstants, nfunctions;
     Stage stages[STAGE_COUNT];
     bool depth_only;

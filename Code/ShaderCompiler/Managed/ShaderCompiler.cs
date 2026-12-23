@@ -24,6 +24,13 @@ public enum ShaderStage : uint { Vertex, Fragment, Compute, Task, Mesh }
 [Flags]
 public enum ShaderStages : uint { None = 0, Vertex = 1, Fragment = 2, Compute = 4, Task = 8, Mesh = 16 }
 
+/// <summary>
+/// What a shader asks of a device beyond its shader model and its SPIR-V: fx_shader_feature. Rays is Direct3D 12's
+/// inline raytracing (tier 1.1) and Vulkan's VK_KHR_ray_query.
+/// </summary>
+[Flags]
+public enum ShaderFeatures : uint { None = 0, Rays = 1 }
+
 /// <summary>Every type the language has: fx_shader_type.</summary>
 public enum ShaderType : uint
 {
@@ -31,6 +38,10 @@ public enum ShaderType : uint
     Texture2D, Texture2DShadow, Texture3D, Texture2DArray, TextureCube, Image2D, Image3D, Image2DArray,
     /// <summary>The table's samplers: <c>sampler samplers[];</c>.</summary>
     Sampler,
+    /// <summary>The triangles rays are followed through: <c>raytree world : 0;</c>.</summary>
+    Raytree,
+    /// <summary>A ray being followed, a local; never in a shader's lists.</summary>
+    RayQuery,
 }
 
 /// <summary>What a writable image holds: fx_shader_image_format.</summary>
@@ -95,6 +106,8 @@ public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type, bool
 /// <summary>A storage buffer at a storage slot (0 to 7), of a type's values or of a struct's when Type is Void; Stride and offsets under std430. Bindless is always false.</summary>
 public sealed record ShaderBuffer(string Name, uint Slot, bool Writable, bool Bindless, ShaderType Type, uint Stride, string StructName, ShaderField[] Fields);
 public sealed record ShaderImage(string Name, uint Slot, ShaderType Type, ShaderImageFormat Format);
+/// <summary>What rays are followed through, at slot 0: a top level acceleration structure.</summary>
+public sealed record ShaderRaytree(string Name, uint Slot);
 /// <summary>How many threads a group of a compute, task or mesh stage is.</summary>
 public readonly record struct ShaderGroup(uint X, uint Y, uint Z);
 /// <summary>The most a mesh stage writes of each, and what it draws.</summary>
@@ -115,6 +128,9 @@ public sealed class CompiledShader
     public required ShaderTexture[] Textures { get; init; }
     public required ShaderBuffer[] Buffers { get; init; }
     public required ShaderImage[] Images { get; init; }
+    public required ShaderRaytree[] Raytrees { get; init; }
+    /// <summary>What a device has to have for the shader to be made.</summary>
+    public ShaderFeatures Features { get; init; }
     public ShaderStages Stages { get; init; }
     /// <summary>By ShaderStage number; zero for a vertex or fragment stage.</summary>
     public required ShaderGroup[] Groups { get; init; }
@@ -189,6 +205,8 @@ public static unsafe class ShaderCompiler
                 Buffers = Map(m->buffers, m->buffer_count, b => new ShaderBuffer(Str(b.name), b.slot, b.writable != 0, b.bindless != 0,
                     (ShaderType)b.type, b.stride, Str(b.struct_name), Fields(b.fields, b.field_count))),
                 Images = Map(m->images, m->image_count, i => new ShaderImage(Str(i.name), i.slot, (ShaderType)i.type, (ShaderImageFormat)i.format)),
+                Raytrees = Map(m->raytrees, m->raytree_count, r => new ShaderRaytree(Str(r.name), r.slot)),
+                Features = (ShaderFeatures)m->features,
                 Stages = stages,
                 Groups = groups,
                 Mesh = stages.HasFlag(ShaderStages.Mesh) ? new ShaderMesh(m->mesh_vertices, m->mesh_primitives, (ShaderTopology)m->mesh_topology) : null,

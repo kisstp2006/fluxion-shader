@@ -44,6 +44,8 @@ const uint OUTPUT_WORDS = 2;
 const uint OUTPUT_BYTES = 3;
 
 const uint STAGE_COUNT = 5;
+<* A bit of Module.features: the shader follows rays, which a device has to have. *>
+const uint FEATURE_RAYS = 1;
 const uint TRIANGLES = 0;
 const uint LINES = 1;
 
@@ -182,6 +184,13 @@ struct Image
 	uint format;
 }
 
+<* What rays are followed through, at slot 0: a top level acceleration structure. *>
+struct Raytree
+{
+	CString name;
+	uint slot;
+}
+
 <* How many threads a group of a compute, task or mesh stage is. *>
 struct Group
 {
@@ -223,6 +232,9 @@ struct Module
 	usz buffer_count;
 	Image* images;
 	usz image_count;
+	uint features;
+	Raytree* raytrees;
+	usz raytree_count;
 }
 
 struct Token
@@ -303,6 +315,8 @@ fn Block[] Module.block_list(&self) => self.blocks[:self.block_count];
 fn Texture[] Module.texture_list(&self) => self.textures[:self.texture_count];
 fn Buffer[] Module.buffer_list(&self) => self.buffers[:self.buffer_count];
 fn Image[] Module.image_list(&self) => self.images[:self.image_count];
+fn Raytree[] Module.raytree_list(&self) => self.raytrees[:self.raytree_count];
+fn bool Module.uses_rays(&self) => (self.features & FEATURE_RAYS) != 0;
 fn bool Module.has(&self, Stage stage) => (self.stages & 1u << stage.ordinal) != 0;
 fn Group Module.group(&self, Stage stage) => self.groups[stage.ordinal];
 

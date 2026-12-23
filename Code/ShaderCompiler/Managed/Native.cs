@@ -108,6 +108,13 @@ internal static unsafe partial class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_raytree
+    {
+        internal fx_shader_string name;
+        internal uint slot;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct fx_shader_problem
     {
         internal uint offset, line, column;
@@ -135,6 +142,9 @@ internal static unsafe partial class Native
         internal nuint buffer_count;
         internal fx_shader_image* images;
         internal nuint image_count;
+        internal uint features;
+        internal fx_shader_raytree* raytrees;
+        internal nuint raytree_count;
     }
 
     [StructLayout(LayoutKind.Sequential)]

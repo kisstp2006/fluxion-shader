@@ -347,6 +347,175 @@ test "buffers and images are the storage set, and the table set 3: samplers at 0
     try testing.expectEqual(@as(usize, 1), fragment.count(.sampled_image));
 }
 
+/// What `SPV_KHR_ray_query` asks of a module, as no validator is always here:
+/// the capability and the extension; a query that is a variable of a function,
+/// handed over by its pointer and never loaded or stored; the raytree loaded
+/// from a variable bound in the storage set and listed by the entry point; and
+/// every operand and result of the type the instruction names.
+fn checkRays(r: Reader) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var made: std.AutoHashMapUnmanaged(u32, check.Instruction) = .empty;
+    var it = r.instructions();
+    while (try it.next()) |instruction| {
+        const shape = op.info(instruction.op);
+        if (shape.has_result) try made.put(a, instruction.words[if (shape.has_type) 2 else 1], instruction);
+    }
+    const Types = struct {
+        made: std.AutoHashMapUnmanaged(u32, check.Instruction),
+
+        fn is(self: @This(), ty: u32, wanted: shader.Type) !void {
+            const w = self.made.get(ty).?.words;
+            const opcode = self.made.get(ty).?.op;
+            switch (wanted) {
+                .bool => try testing.expectEqual(op.Op.type_bool, opcode),
+                .uint => try testing.expectEqualSlices(u32, &.{ 32, 0 }, w[2..]),
+                .float => {
+                    try testing.expectEqual(op.Op.type_float, opcode);
+                    try testing.expectEqual(@as(u32, 32), w[2]);
+                },
+                .vec2, .vec3 => {
+                    try testing.expectEqual(op.Op.type_vector, opcode);
+                    try testing.expectEqual(wanted.components(), w[3]);
+                    try self.is(w[2], .float);
+                },
+                .raytree => try testing.expectEqual(op.Op.type_acceleration_structure, opcode),
+                .ray_query => try testing.expectEqual(op.Op.type_ray_query, opcode),
+                else => unreachable,
+            }
+        }
+
+        fn valueIs(self: @This(), id: u32, wanted: shader.Type) !void {
+            try self.is(self.made.get(id).?.words[1], wanted);
+        }
+
+        /// A variable of this storage class, of a type that is `wanted`.
+        fn variableIs(self: @This(), id: u32, class: op.StorageClass, wanted: shader.Type) !void {
+            const variable = self.made.get(id).?;
+            try testing.expectEqual(op.Op.variable, variable.op);
+            try testing.expectEqual(@backingInt(class), variable.words[3]);
+            const pointer = self.made.get(variable.words[1]).?;
+            try testing.expectEqual(@backingInt(class), pointer.words[2]);
+            try self.is(pointer.words[3], wanted);
+        }
+
+        fn constant(self: @This(), id: u32) !u32 {
+            const instruction = self.made.get(id).?;
+            try testing.expectEqual(op.Op.constant, instruction.op);
+            try self.is(instruction.words[1], .uint);
+            return instruction.words[3];
+        }
+    };
+    const types: Types = .{ .made = made };
+
+    var capability = false;
+    var extension = false;
+    var listed: []const u32 = &.{};
+    it = r.instructions();
+    while (try it.next()) |instruction| {
+        const w = instruction.words;
+        switch (instruction.op) {
+            .capability => capability = capability or w[1] == @backingInt(op.Capability.ray_query),
+            .extension => extension = extension or std.mem.startsWith(u8, std.mem.sliceAsBytes(w[1..]), "SPV_KHR_ray_query\x00"),
+            .entry_point => listed = w[3..],
+            .ray_query_initialize => {
+                try types.variableIs(w[1], .function, .ray_query);
+                try types.valueIs(w[2], .raytree);
+                const world = made.get(w[2]).?;
+                try testing.expectEqual(op.Op.load, world.op);
+                try types.variableIs(world.words[3], .uniform_constant, .raytree);
+                try testing.expectEqual(@as(?u32, 2), r.decoration(world.words[3], .descriptor_set));
+                try testing.expectEqual(@as(?u32, 12), r.decoration(world.words[3], .binding));
+                try testing.expect(std.mem.findScalar(u32, listed, world.words[3]) != null);
+                _ = try types.constant(w[3]);
+                for (w[4..], [_]shader.Type{ .uint, .vec3, .float, .vec3, .float }) |id, ty| try types.valueIs(id, ty);
+            },
+            .ray_query_confirm_intersection => try types.variableIs(w[1], .function, .ray_query),
+            .ray_query_proceed => {
+                try types.is(w[1], .bool);
+                try types.variableIs(w[3], .function, .ray_query);
+            },
+            .ray_query_get_intersection_type, .ray_query_get_intersection_t, .ray_query_get_intersection_instance_custom_index, .ray_query_get_intersection_geometry_index, .ray_query_get_intersection_primitive_index, .ray_query_get_intersection_barycentrics, .ray_query_get_intersection_front_face => {
+                try types.is(w[1], switch (instruction.op) {
+                    .ray_query_get_intersection_t => .float,
+                    .ray_query_get_intersection_barycentrics => .vec2,
+                    .ray_query_get_intersection_front_face => .bool,
+                    else => .uint,
+                });
+                try types.variableIs(w[3], .function, .ray_query);
+                // The candidate, or the hit that was kept.
+                try testing.expect(try types.constant(w[4]) <= 1);
+            },
+            .load, .store => {
+                const variable = made.get(if (instruction.op == .load) w[3] else w[1]).?;
+                if (variable.op != .variable) continue;
+                const held = made.get(made.get(variable.words[1]).?.words[3]).?;
+                try testing.expect(held.op != .type_ray_query);
+            },
+            else => {},
+        }
+    }
+    try testing.expect(capability and extension);
+}
+
+test "a ray is a ray query of its function, and its raytree the storage set's binding 12" {
+    var rays = try compileSpirv(modern("rays"), named(spirv_only));
+    defer rays.deinit();
+    const compute: Reader = .{ .words = rays.output(.spirv_vulkan).words.compute };
+    try checkRays(compute);
+    try expectDecoration(compute, "world", .descriptor_set, 2);
+    try expectDecoration(compute, "world", .binding, 12);
+    // Beside the buffer and the image it shares the set with.
+    try expectDecoration(compute, "surfaces", .binding, 0);
+    try expectDecoration(compute, "lit", .binding, 8);
+    try testing.expectEqual(@as(usize, 1), compute.count(.ray_query_initialize));
+    try testing.expectEqual(@as(usize, 1), compute.count(.ray_query_proceed));
+    try testing.expectEqual(@as(usize, 1), compute.count(.ray_query_confirm_intersection));
+    try testing.expectEqual(@as(usize, 1), compute.count(.ray_query_get_intersection_type));
+    // Each is read once of the candidate and once of the hit.
+    for ([_]op.Op{ .ray_query_get_intersection_t, .ray_query_get_intersection_instance_custom_index, .ray_query_get_intersection_geometry_index, .ray_query_get_intersection_primitive_index, .ray_query_get_intersection_barycentrics, .ray_query_get_intersection_front_face }) |reader| {
+        try testing.expectEqual(@as(usize, 2), compute.count(reader));
+    }
+
+    var shadows = try compileSpirv(modern("ray shadows"), named(spirv_only));
+    defer shadows.deinit();
+    const words = shadows.output(.spirv_vulkan).words;
+    const fragment: Reader = .{ .words = words.fragment };
+    try checkRays(fragment);
+    try testing.expectEqual(@as(usize, 2), fragment.count(.ray_query_initialize));
+    // The first hit of a world all solid, its back passed through; and every
+    // triangle a candidate, its front passed through.
+    var flags: [2]u32 = undefined;
+    var found: usize = 0;
+    var it = fragment.instructions();
+    while (try it.next()) |instruction| {
+        if (instruction.op != .ray_query_initialize) continue;
+        flags[found] = constantValue(fragment, instruction.words[3]).?;
+        found += 1;
+    }
+    try testing.expectEqualSlices(u32, &.{ 0x15, 0x22 }, &flags);
+    // The vertex stage follows no ray, and asks for none.
+    const vertex: Reader = .{ .words = words.vertex };
+    try testing.expectEqual(@as(usize, 1), vertex.count(.capability));
+    try testing.expectEqual(@as(usize, 0), vertex.count(.extension));
+    try testing.expectEqual(@as(usize, 0), vertex.count(.type_acceleration_structure));
+
+    // The raytree goes where the storage set does.
+    var moved = try compileSpirv(modern("rays"), .{ .targets = .of(&.{.spirv_vulkan}), .debug_names = true, .binding = .{ .storage_set = 5 } });
+    defer moved.deinit();
+    try expectDecoration(.{ .words = moved.output(.spirv_vulkan).words.compute }, "world", .descriptor_set, 5);
+}
+
+/// What an `OpConstant` holds, or null when `id` is none.
+fn constantValue(r: Reader, id: u32) ?u32 {
+    var it = r.instructions();
+    while (it.next() catch null) |instruction| {
+        if (instruction.op == .constant and instruction.words[2] == id) return instruction.words[3];
+    }
+    return null;
+}
+
 /// The literal after a member's decoration, or null when it has none.
 fn memberDecoration(r: Reader, structure: u32, member: u32, which: op.Decoration) ?u32 {
     var it = r.instructions();

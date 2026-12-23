@@ -20,7 +20,7 @@ pub const Shader = struct {
     /// reason, and is still held to SPIR-V and to the text emitters.
     hlsl_valid: bool = true,
     /// For one of `modern`: whether HLSL 5.0 says it too - a compute stage
-    /// with no wave and no table.
+    /// with no wave, no table and no ray.
     hlsl_50: bool = false,
 };
 
@@ -55,7 +55,7 @@ pub const pinned = 12;
 
 /// Shaders with something newer than a vertex and a fragment stage - a
 /// compute, task or mesh stage, buffers, images, shared memory, atomics,
-/// barriers, waves, tables - each its own file in `corpus/`, which says
+/// barriers, waves, tables, rays - each its own file in `corpus/`, which says
 /// what it is aimed at. HLSL 6.6, DXIL and SPIR-V 1.5 say every one; GLSL
 /// none.
 pub const modern = [_]Shader{
@@ -70,6 +70,8 @@ pub const modern = [_]Shader{
     .{ .name = "vertex pulling", .source = @embedFile("corpus/vertex_pulling.fxs") },
     .{ .name = "buffer writes", .source = @embedFile("corpus/buffer_writes.fxs"), .hlsl_50 = true },
     .{ .name = "joints", .source = @embedFile("corpus/joints.fxs"), .hlsl_50 = true },
+    .{ .name = "rays", .source = @embedFile("corpus/rays.fxs") },
+    .{ .name = "ray shadows", .source = @embedFile("corpus/ray_shadows.fxs") },
 };
 
 /// The sprite shader: an instanced quad, a texture, a matrix from a block.

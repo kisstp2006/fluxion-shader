@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The C# binding: the sprite shader to every target and to one, a mistake,
-// the tokens, and a compute shader of the corpus to the targets that say it,
+// the tokens, a compute shader of the corpus and one that follows rays to the
+// targets that say them,
 // DXIL too when DXC is beside the library, and that DXIL kept in a cache and
 // read back from it. Run with `zig build test-managed`.
 using System.Runtime.CompilerServices;
@@ -66,6 +67,7 @@ static unsafe class Program
         Check(wrong.Outputs.All(o => o.VertexText == null && o.VertexWords == null), "a mistake writes nothing");
 
         Compute();
+        Rays();
 
         var tokens = ShaderCompiler.Tokenize(Encoding.UTF8.GetBytes("float x = 1.5;"));
         Check(tokens.Length == 6 && tokens[1] == new ShaderToken(ShaderCompiler.TokenIdentifier, 6, 1) && tokens[5].Kind == ShaderCompiler.TokenEof, "tokens");
@@ -85,15 +87,36 @@ static unsafe class Program
         return 0;
     }
 
+    static string Corpus(string name)
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream(name)!;
+        return new StreamReader(stream).ReadToEnd();
+    }
+
+    static readonly bool dxc = File.Exists(Path.Combine(AppContext.BaseDirectory, "dxcompiler.dll"));
+
+    static void Rays()
+    {
+        string rays = Corpus("rays.fxs");
+        var followed = ShaderCompiler.Compile(rays, new ShaderOptions { Targets = ShaderTargets.Modern | (dxc ? ShaderTargets.Dxil : ShaderTargets.None) });
+        Check(followed.Ok && followed.Features == ShaderFeatures.Rays, "a shader that follows rays says so");
+        Check(followed.Raytrees is [{ Name: "world", Slot: 0 }], "its raytree");
+        Check(followed[ShaderTarget.Hlsl66].Text(ShaderStage.Compute)!.Contains("RaytracingAccelerationStructure world : register(t0, space2);"), "hlsl 6.6 raytree");
+        if (dxc) Check(followed[ShaderTarget.Dxil].Bytes(ShaderStage.Compute) is [(byte)'D', (byte)'X', (byte)'B', (byte)'C', ..], "dxil of a ray");
+
+        var old = ShaderCompiler.Compile(rays, new ShaderOptions { Targets = ShaderTargets.Hlsl50 });
+        Check(old.Status == ShaderStatus.CompileFailed && old.Log.Contains("the hlsl_50 target cannot say a ray query"), "hlsl 5.0 refuses it");
+        Check(ShaderCompiler.Spelling(ShaderType.Raytree, 0) == "raytree" && ShaderCompiler.Spelling(ShaderType.RayQuery, 0) == "ray_query", "ray types");
+    }
+
     static void Compute()
     {
-        using var stream = typeof(Program).Assembly.GetManifestResourceStream("particles.fxs")!;
-        string particles = new StreamReader(stream).ReadToEnd();
-        bool dxc = File.Exists(Path.Combine(AppContext.BaseDirectory, "dxcompiler.dll"));
+        string particles = Corpus("particles.fxs");
         var targets = ShaderTargets.Modern | ShaderTargets.Hlsl50 | (dxc ? ShaderTargets.Dxil : ShaderTargets.None);
         var compute = ShaderCompiler.Compile(particles, new ShaderOptions { Targets = targets });
         Check(compute.Ok && compute.Stages == ShaderStages.Compute && compute.Has(ShaderStage.Compute), "a compute shader compiles");
         Check(compute.Groups[(int)ShaderStage.Compute] == new ShaderGroup(64, 1, 1) && compute.Mesh == null, "its group");
+        Check(compute.Features == ShaderFeatures.None && compute.Raytrees.Length == 0, "and no rays");
         Check(compute.SpirvVersion == 0x00010500u && compute[ShaderTarget.SpirvVulkan].Words(ShaderStage.Compute)![1] == 0x00010500u, "spir-v 1.5");
         Check(compute[ShaderTarget.SpirvVulkan].VertexWords == null, "no vertex stage");
         Check(compute[ShaderTarget.Hlsl66].Text(ShaderStage.Compute)!.Contains("[numthreads(64, 1, 1)]"), "hlsl 6.6 group");

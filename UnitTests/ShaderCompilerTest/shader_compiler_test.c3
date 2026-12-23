@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The C3 module: the sprite shader to every target and to one, a mistake,
-// the tokens, a compute shader of the corpus to the targets that say it, and
-// DXIL read from a cache with no DXC loaded.
+// the tokens, a compute shader of the corpus and one that follows rays to the
+// targets that say them, and DXIL read from a cache with no DXC loaded.
 // Run with `zig build test-c3 -Dc3c=<path to c3c>`.
 module fluxion::shadercompiler::tests;
 import fluxion::shadercompiler;
@@ -29,6 +29,7 @@ fragment {
 `;
 
 const String PARTICLES = (String)$embed("../../src/corpus/particles.fxs");
+const String RAYS = (String)$embed("../../src/corpus/rays.fxs");
 
 fn void every_target() @test
 {
@@ -85,6 +86,22 @@ fn void compute() @test
 	assert(particles.field_list().len == 4 && particles.field_list()[3].offset == 36);
 	assert(m.buffer_list()[1].writable == 0 && m.buffer_list()[1].stride == 16);
 	test::@error(shadercompiler::compile(PARTICLES), shadercompiler::COMPILE_FAILED);
+}
+
+fn void rays() @test
+{
+	shadercompiler::Options o = shadercompiler::default_options();
+	o.targets = shadercompiler::MODERN_TARGETS;
+	shadercompiler::Module* m = shadercompiler::compile(RAYS, o)!!;
+	defer m.free();
+	assert(m.uses_rays());
+	assert(m.raytree_list().len == 1 && m.raytree_list()[0].name.str() == "world" && m.raytree_list()[0].slot == 0);
+	assert(m.text(shadercompiler::HLSL_66, COMPUTE).contains("RaytracingAccelerationStructure world : register(t0, space2);"));
+	shadercompiler::Module* without = shadercompiler::compile(PARTICLES, o)!!;
+	defer without.free();
+	assert(!without.uses_rays() && without.raytree_list().len == 0);
+	o.targets = 1 << shadercompiler::HLSL_50;
+	test::@error(shadercompiler::compile(RAYS, o), shadercompiler::COMPILE_FAILED);
 }
 
 // A cache that has, under every key, the same few bytes of a container, and

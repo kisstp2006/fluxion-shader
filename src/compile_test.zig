@@ -794,7 +794,10 @@ test "a name that is nothing is named" {
 
 test "every builtin's name is the builtin's, and nothing else may be called it" {
     inline for (comptime std.enums.values(shader.Builtin)) |builtin| {
-        try expectRefused("vertex { float " ++ @tagName(builtin) ++ " = 1.0; position = vec4(" ++ @tagName(builtin) ++
+        // The words of rays are names like any other without a raytree.
+        const name = @tagName(builtin);
+        const rays = comptime std.mem.startsWith(u8, name, "ray_") or std.mem.startsWith(u8, name, "candidate_");
+        try expectRefused((if (rays) "raytree world : 0;\n" else "") ++ "vertex { float " ++ @tagName(builtin) ++ " = 1.0; position = vec4(" ++ @tagName(builtin) ++
             ", 0.0, 0.0, 1.0); }\nfragment { target = vec4(1.0); }", "`" ++ @tagName(builtin) ++ "` is a function this language brings with it");
     }
 }

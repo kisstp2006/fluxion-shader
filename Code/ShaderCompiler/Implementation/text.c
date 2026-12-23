@@ -225,10 +225,36 @@ static bool hlsl_measure(E *e, const Expr *x) {
     return true;
 }
 
+/* `ray.TraceRayInline(world, FLAGS, mask, fluxion_ray(origin, least, direction, most))`. */
+static void hlsl_ray_begin(E *e, const Expr *x) {
+    enum { MASK = 2, ORIGIN = 3, DESCRIBED = 4 }; /* where the mask is, and the first of the four that say where the ray goes */
+    Buf *w = e->w;
+    expression(e, x->args[0]);
+    put(w, ".TraceRayInline(");
+    expression(e, x->args[1]);
+    put_bytes(w, ", ", 2);
+    if (!x->b) put(w, "RAY_FLAG_NONE");
+    bool more = false;
+    for (int i = 0; i < RAY_WORD_COUNT; i++) {
+        if (!(x->b & ray_words[i].bit)) continue;
+        PUT(w, more ? " | " : "", ray_words[i].hlsl);
+        more = true;
+    }
+    put_bytes(w, ", ", 2);
+    expression(e, x->args[MASK]);
+    put(w, ", fluxion_ray(");
+    arguments(e, x->args + ORIGIN, DESCRIBED);
+    put_bytes(w, "))", 2);
+}
+
 /* A builtin, as its row's column for this language says: the source's name,
    another name, or a template with `{0}` where the first argument goes. */
 static void builtin_call(E *e, const Expr *x) {
     if (e->hlsl && hlsl_measure(e, x)) return;
+    if (x->a == B_RAY_BEGIN) {
+        hlsl_ray_begin(e, x);
+        return;
+    }
     const Builtin *b = &builtins[x->a];
     const char *spell = e->hlsl ? (x->nargs == 2 && b->hlsl2 ? b->hlsl2 : b->hlsl) : b->glsl;
     if (!spell) spell = b->name;

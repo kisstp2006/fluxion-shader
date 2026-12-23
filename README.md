@@ -294,6 +294,69 @@ of an `=`, because HLSL hands back what was there through an argument; and it
 works on a writable buffer's element, shared memory, or a texel of an `r32ui`
 or `r32i` image.
 
+### Rays
+
+A compute or a fragment stage, or a function one of them calls, follows a ray
+through the scene and is told what it met, with no other stage and no table of
+shaders: Direct3D's inline ray tracing, Vulkan's ray queries.
+
+```
+raytree world : 0;
+
+float light_from(vec3 at, vec3 to_sun) {
+    ray_query ray;
+    ray_begin(ray, world, 0xFF, at, 0.001, to_sun, 1000.0, ray_first_hit);
+    while (ray_next(ray)) {
+        if (solid(candidate_instance(ray), candidate_corners(ray))) { ray_accept(ray); }
+    }
+    return ray_met(ray) ? 0.0 : 1.0;
+}
+```
+
+| Written | Means | HLSL 6.6 | SPIR-V |
+| --- | --- | --- | --- |
+| `raytree world : 0;` | The triangles rays are followed through, a top level acceleration structure the program builds. A shader has one, at slot 0. | `RaytracingAccelerationStructure` | `OpTypeAccelerationStructureKHR` |
+| `ray_query ray;` | A ray being followed: a local, never copied, passed, returned, or put in an array or a struct. At most 32 in a stage or a function. | `RayQuery<RAY_FLAG_NONE>` | a `Function` variable of `OpTypeRayQueryKHR` |
+| `ray_begin(ray, world, mask, origin, least, direction, most, words);` | Starts it at `origin`, along `direction`, to meet what is from `least` to `most` directions away, in an instance whose mask shares a bit with `mask`. `words`, which may be left out, say how. | `TraceRayInline` | `OpRayQueryInitializeKHR` |
+| `ray_next(ray)` | Goes on to the next candidate, and whether there is one. The whole condition of a `while` or an `if`, or a statement of its own. | `Proceed` | `OpRayQueryProceedKHR` |
+| `ray_accept(ray);` | Keeps the candidate as a hit. One not accepted is passed through. | `CommitNonOpaqueTriangleHit` | `OpRayQueryConfirmIntersectionKHR` |
+| `ray_met(ray)` | Whether a hit was kept: the nearest, or the first with `ray_first_hit`. | `CommittedStatus` | `OpRayQueryGetIntersectionTypeKHR` |
+
+A solid triangle - its geometry was built opaque - is kept on the way, and
+never seen by the shader. One that is not is a **candidate**, for the shader to
+judge: a leaf's texture is read and the hole in it let through. The candidate
+and the hit that was kept are read by names of their own:
+
+| The candidate | The hit | Is |
+| --- | --- | --- |
+| `candidate_distance(ray)` | `ray_distance(ray)` | how far along the ray, in lengths of its direction, a `float` |
+| `candidate_instance(ray)` | `ray_instance(ray)` | the number the program gave the instance, 24 bits, a `uint` |
+| `candidate_geometry(ray)` | `ray_geometry(ray)` | which geometry of the instance, a `uint` |
+| `candidate_triangle(ray)` | `ray_triangle(ray)` | which triangle of the geometry, a `uint` |
+| `candidate_corners(ray)` | `ray_corners(ray)` | how much of the second and of the third corner, a `vec2`; the first has the rest |
+| `candidate_front(ray)` | `ray_front(ray)` | whether it was the front of the triangle, a `bool` |
+
+The words of `ray_begin`, one or more joined by `|`:
+
+| Word | The ray |
+| --- | --- |
+| `ray_first_hit` | stops at the first hit kept, not the nearest: what a shadow asks |
+| `ray_all_solid` | takes every triangle as solid, so there are no candidates and `ray_next(ray);` alone follows it to its end |
+| `ray_all_candidates` | takes every triangle as a candidate |
+| `ray_skip_back`, `ray_skip_front` | passes through a triangle met from its back, or from its front |
+
+`ray_next` may give the same triangle twice, which matters to a shader that
+counts candidates or adds them up. Neither Direct3D nor Vulkan lets a shader
+say otherwise: it is a flag of the geometry, given when the raytree is built.
+
+What is read of the hit means something only where `ray_met` is true. SPIR-V
+works out both sides of `&&` and of `? :`, so read it inside
+`if (ray_met(ray)) { ... }`. A raytree is of triangles: boxes whose hits a
+shader works out are not here.
+
+The names of this section are the language's only in a shader that declares a
+raytree. In any other they are names like the rest.
+
 ### The functions it brings
 
 `sample`, `sample_level`, `sample_compare`, `abs`, `floor`, `ceil`, `fract`, `sqrt`, `inversesqrt`, `sin`,
@@ -390,7 +453,7 @@ shader has not, and `output(.dxil).bytes` is DXIL's.
 3.30 and GLSL ES 3.00 say none of the new stages or resources. HLSL 5.0 says a
 compute stage with buffers, images, shared memory, atomics and barriers -
 Direct3D 11's compute - and no task or mesh stage, wave operation or table,
-nor a buffer outside a compute stage. The message names the first thing it
+nor a buffer outside a compute stage, nor a ray query anywhere. The message names the first thing it
 cannot say, and which targets can:
 
 ```
@@ -484,12 +547,13 @@ stage. Nothing that needs a later version, and no extension.
 
 **A shader with anything newer is SPIR-V 1.5, for Vulkan 1.2.** A compute,
 task or mesh stage, a buffer, an image, shared memory, an atomic, a barrier,
-a wave operation or a table: the module says 1.5, its entry point lists every
+a wave operation, a table or a ray query: the module says 1.5, its entry point lists every
 global it uses, and it declares only the capabilities it needs -
 `StorageImageExtendedFormats`, the `GroupNonUniform` ones,
 `RuntimeDescriptorArray` and the non-uniform indexing ones, and
 `MeshShadingEXT` with `SPV_EXT_mesh_shader` for a
-task or a mesh stage, whose execution models are `TaskEXT` and `MeshEXT`. A
+task or a mesh stage, whose execution models are `TaskEXT` and `MeshEXT`, and
+`RayQueryKHR` with `SPV_KHR_ray_query` for a stage that follows a ray. A
 shader of a vertex and a fragment stage with none of it is the 1.0 module it
 always was, byte for byte. The words are in
 memory as `u32`s, which on every machine this runs on is little-endian and
@@ -536,6 +600,7 @@ which its README sets out in the same terms.
 | `texture2d_array maps : n;` | 1 | `n` | the same over a 2D float image, arrayed |
 | `buffer T b : n;`, `readonly buffer T b : n;` | 2 | `n`, 0 to 7 | `StorageBuffer`, a runtime array in a `Block` struct; a readonly one `NonWritable` |
 | `image2d f picture : n;` | 2 | `8 + n`, `n` 0 to 3 | `UniformConstant`, a storage image of that format |
+| `raytree world : n;` | 2 | `12 + n`, `n` 0 | `UniformConstant`, an `OpTypeAccelerationStructureKHR` |
 | `sampler samplers[];` | 3 | 0 | `UniformConstant`, a runtime array of `OpTypeSampler` |
 | `texture2d pictures[];` | 3 | 1 | `UniformConstant`, a runtime array of 2D float images; each index `NonUniform`, and the `OpSampledImage` a sample pairs it into |
 
@@ -543,7 +608,8 @@ The HLSL says the same thing with registers: a block is `b<slot>`, a texture
 and its sampler `t<slot>` and `s<slot>`, a buffer - readonly or not - a
 `RWByteAddressBuffer` at `u<slot>` and an image `u<8 + slot>`, all in space 0;
 the table of textures is an unbounded `Texture2D` array at `t0, space1` and
-the table of samplers a `SamplerState` array at `s0, space1`. HLSL 5.0 and 6.6
+the table of samplers a `SamplerState` array at `s0, space1`; a raytree is
+`t<slot>, space2`. HLSL 5.0 and 6.6
 read and write a buffer as raw bytes at the `std430` offsets `Module.buffers`
 gives, so a struct is laid out the same in every target and on the CPU that
 fills it, and `buffer_length` is the length of the part bound. A matrix there
@@ -624,6 +690,8 @@ module.blocks          // name, slot, size, and every field's byte offset
 module.textures        // name, slot, and whether it is the table of textures or of samplers
 module.buffers         // name, slot, writable, the element's type or struct, its stride and fields under std430
 module.images          // name, slot, type, format
+module.raytrees        // name, slot
+module.uses_rays       // whether a device has to have ray queries: Direct3D 12's raytracing tier 1.1, VK_KHR_ray_query
 module.has(.compute)   // which stages the shader has
 module.groups          // each stage's threads a group
 module.mesh            // the most vertices and primitives a mesh stage writes, and what it draws
@@ -696,6 +764,12 @@ image written a component at a time (Direct3D 11 stores a texel whole, so the
 source does too: read it, change it, write it back), an atomic on anything
 other threads do not see, and two resources on one slot.
 
+Rays bring theirs: a ray read or taken on before every way there has begun it,
+a candidate read or accepted where `ray_next` has not just given one, words of
+`ray_begin` that contradict each other, a raytree no ray is begun in, and a
+ray in a stage other than the compute and the fragment one, whether the stage
+says it or a function it calls does.
+
 And two that SPIR-V needed the checker to say, because nothing else could
 lower them: `<` and its kin are for numbers and not bools, and a whole number
 against a float is a float, whichever side it is on (it used to be typed as the
@@ -756,7 +830,11 @@ decorations read back out of the words and held to `Module.Block`.
 `corpus.modern`, in `src/corpus/`, a file a shader, is the new stages': a
 particle system, a histogram, every image format and atomic, every wave
 operation, meshlets with a task stage, a mesh stage of lines, a bindless
-material table, and a vertex stage that pulls its own vertices.
+material table, a vertex stage that pulls its own vertices, a ray a pixel whose
+candidates a texture judges, and shadow rays in a fragment stage. `spirv-val`
+has not read the last two yet: until it does, a test holds each instruction of
+a ray query to the types, the decorations, the capability and the extension
+the specification asks of it.
 
 Two things `dxc` says that are worth knowing. `-T vs_5_1` is accepted with a
 warning that dxc *promoted* it to 6.0, so it is the same compile again and not a

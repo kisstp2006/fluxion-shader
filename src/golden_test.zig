@@ -113,6 +113,8 @@ const newer = [_]NewerGolden{
     .{ .name = "vertex pulling", .hlsl_66 = 0x71292faf935ef23e, .spirv = 0xe210d24480880a75 },
     .{ .name = "buffer writes", .hlsl_66 = 0x84d2dcc0835e85f9, .spirv = 0x2f082e5ad8615fea },
     .{ .name = "joints", .hlsl_66 = 0xb2a869db29a8ef00, .spirv = 0x8a36f4f667116abb },
+    .{ .name = "rays", .hlsl_66 = 0x83c421b0b524bf43, .spirv = 0x6398f91d00b7d421 },
+    .{ .name = "ray shadows", .hlsl_66 = 0x83ecfc62c67fea2, .spirv = 0x16f7f2a02107a8c3 },
 };
 
 test "every shader is the HLSL 6.6 and the SPIR-V it was" {

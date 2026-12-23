@@ -410,7 +410,7 @@ static bool block(P *p, Body *out) {
    one, a name, and a slot for the first and the last. An image says what it
    holds after its type, `image2d rgba16f lit : 0;`. The table's textures and
    samplers have no slot, there being one table: `texture2d pictures[];`,
-   `sampler samplers[];`. */
+   `sampler samplers[];`. A raytree has a slot, `raytree world : 0;`. */
 static bool global(P *p, Global *g, int texture_type, bool slot) {
     const Token *keyword = advance(p);
     memset(g, 0, sizeof *g);
@@ -659,7 +659,7 @@ static int new_stage(Str word) {
 bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
     P parser = { c, tokens, ntokens, 0 }, *p = &parser;
     Vec attributes = { 0 }, varyings = { 0 }, blocks = { 0 }, textures = { 0 }, constants = { 0 }, privates = { 0 }, functions = { 0 };
-    Vec buffers = { 0 }, images = { 0 }, shared = { 0 }, payload = { 0 }, structs = { 0 };
+    Vec buffers = { 0 }, images = { 0 }, shared = { 0 }, payload = { 0 }, structs = { 0 }, raytrees = { 0 };
     memset(out, 0, sizeof *out);
     while (!is(p, K_EOF)) {
         const Token *t = peek(p);
@@ -716,6 +716,8 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
             if (peek_at(p, 2)->kind == K_L_PAREN) PUSH_INTO(functions, Function, function(p, item_));
             else if (ty_bound(ty)) PUSH_INTO(textures, Global, global(p, item_, ty, true));
             else if (ty_image(ty)) PUSH_INTO(images, Global, global(p, item_, ty, true));
+            else if (ty == T_RAYTREE) PUSH_INTO(raytrees, Global, global(p, item_, ty, true));
+            else if (ty == T_RAY_QUERY) return FAIL(t->offset, "a ray_query is a local: declare it in the stage or the function that follows the ray"), false;
             else return FAIL(t->offset, "a value declared here has to be `const`, and anything else here has to be a function"), false;
             break;
         }
@@ -734,5 +736,6 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out) {
     out->shared = shared.items, out->nshared = shared.n;
     out->payload = payload.items, out->npayload = payload.n;
     out->structs = structs.items, out->nstructs = structs.n;
+    out->raytrees = raytrees.items, out->nraytrees = raytrees.n;
     return true;
 }

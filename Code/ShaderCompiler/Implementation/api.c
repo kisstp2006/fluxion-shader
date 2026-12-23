@@ -35,12 +35,13 @@ static fx_shader_field kept_field(Arena *keep, const Field *f) {
                               f->def ? arena_dup(keep, f->values, f->nvalues * sizeof(float)) : 0 };
 }
 
-/* The buffers, the images and what the stages are, for whoever lays out
+/* The buffers, the images, the raytree and what the stages are, for whoever lays out
    the pipeline. */
 static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
     fx_shader_buffer *buffers = arena_alloc(keep, p->nbuffers * sizeof *buffers + 1);
     fx_shader_image *images = arena_alloc(keep, p->nimages * sizeof *images + 1);
-    if (!buffers || !images) return;
+    fx_shader_raytree *raytrees = arena_alloc(keep, p->nraytrees * sizeof *raytrees + 1);
+    if (!buffers || !images || !raytrees) return;
     for (uint32_t i = 0; i < p->nbuffers; i++) {
         const Global *b = &p->buffers[i];
         fx_shader_buffer *out = &buffers[i];
@@ -59,6 +60,10 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
         images[i] = (fx_shader_image){ kept(keep, p->images[i].name.p, p->images[i].name.n), p->images[i].slot, p->images[i].ty, p->images[i].format };
     m->buffers = buffers, m->buffer_count = p->nbuffers;
     m->images = images, m->image_count = p->nimages;
+    for (uint32_t i = 0; i < p->nraytrees; i++)
+        raytrees[i] = (fx_shader_raytree){ kept(keep, p->raytrees[i].name.p, p->raytrees[i].name.n), p->raytrees[i].slot };
+    m->raytrees = raytrees, m->raytree_count = p->nraytrees;
+    if (p->uses & USES(USES_RAYS)) m->features |= FX_SHADER_FEATURE_RAYS;
     for (int stage = 0; stage < STAGE_COUNT; stage++) {
         const Stage *st = &p->stages[stage];
         if (!st->present) continue;
@@ -110,7 +115,7 @@ static bool target_says(Ctx *c, const Program *p, int t) {
     int first = -1;
     for (int bit = 0; bit < USES_COUNT; bit++)
         if ((refused & USES(bit)) && (first < 0 || p->uses_at[bit] < p->uses_at[first])) first = bit;
-    const char *where = glsl || compute || (refused & stages) ? "" : " outside a compute stage";
+    const char *where = glsl || compute || (refused & stages) || first == USES_RAYS ? "" : " outside a compute stage";
     report(c, p->uses_at[first], "the %s target cannot say %s%s; hlsl_66, dxil and spirv_vulkan can", target_names[t], uses_name[first], where);
     return false;
 }

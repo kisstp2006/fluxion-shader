@@ -117,8 +117,8 @@ static void matrix_helpers(Buf *w, int ty) {
     put(w, "}\n");
 }
 
-/* Buffers, images, shared memory and the payload, which shader model 5.0
-   has the first three of. A buffer is raw bytes, readonly or not, as Fluxion
+/* Buffers, images, the raytree, shared memory and the payload, of which
+   shader model 5.0 has buffers, images and shared memory. A buffer is raw bytes, readonly or not, as Fluxion
    RHI binds every storage buffer: its elements are loaded and stored at
    their std430 offsets, a matrix a column at a time and a bool as a word. */
 static void resources(E *e) {
@@ -136,6 +136,16 @@ static void resources(E *e) {
         reg(w, 'u', image, IMAGE_BINDING_BASE);
     }
     if (p->nbuffers || p->nimages) put_c(w, '\n');
+    for (uint32_t i = 0; i < p->nraytrees; i++) {
+        PUT(w, type_hlsl[T_RAYTREE], " ");
+        name_of(w, &p->raytrees[i]);
+        put(w, " : register(t");
+        put_u(w, p->raytrees[i].slot);
+        put(w, ", space");
+        put_u(w, RAYTREE_SPACE);
+        put(w, ");\n");
+    }
+    if (p->nraytrees) put_c(w, '\n');
     bool helpers = false;
     for (int ty = T_MAT2; ty <= T_MAT4; ty++)
         if (buffers_hold(p, ty)) matrix_helpers(w, ty), helpers = true;
@@ -297,6 +307,10 @@ void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *w) {
         put_c(w, '\n');
     }
     measures(e);
+    if (uses_builtin(p, B_RAY_BEGIN))
+        put(w, "RayDesc fluxion_ray(float3 origin, float least, float3 direction, float most) {\n"
+               "    RayDesc ray;\n    ray.Origin = origin;\n    ray.TMin = least;\n    ray.Direction = direction;\n    ray.TMax = most;\n"
+               "    return ray;\n}\n\n");
     text_declarations(e, "static const ", "static ");
     /* The vertex stage takes the first struct and returns the second; the
        fragment stage takes the second, and a mesh stage writes an array of

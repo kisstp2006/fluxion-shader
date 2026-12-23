@@ -7,8 +7,8 @@
    use; only what the stage reaches is written. A shader of the vertex and
    fragment stages alone, with nothing newer, is SPIR-V 1.0; one with a
    compute, task or mesh stage, a buffer, an image, shared memory, an
-   atomic, a barrier, a wave or a table is SPIR-V 1.5, whose entry point
-   lists every global it uses. */
+   atomic, a barrier, a wave, a table or a ray is SPIR-V 1.5, whose entry
+   point lists every global it uses. */
 #include "internal.h"
 
 enum {
@@ -33,6 +33,8 @@ enum {
     OP_IMAGE_WRITE = 99, OP_IMAGE_QUERY_SIZE = 104, OP_CONTROL_BARRIER = 224, OP_ATOMIC_COMPARE_EXCHANGE = 230,
     OP_GROUP_ELECT = 333, OP_GROUP_ALL = 334, OP_GROUP_ANY = 335, OP_GROUP_BROADCAST_FIRST = 338, OP_GROUP_BALLOT = 339,
     OP_GROUP_BALLOT_BIT_COUNT = 342, OP_GROUP_SHUFFLE = 345, OP_EMIT_MESH_TASKS = 5294, OP_SET_MESH_OUTPUTS = 5295,
+    OP_I_EQUAL = 170, OP_TYPE_RAY_QUERY = 4472, OP_RAY_QUERY_INITIALIZE = 4473, OP_RAY_QUERY_CONFIRM_INTERSECTION = 4476,
+    OP_RAY_QUERY_PROCEED = 4477, OP_RAY_QUERY_INTERSECTION_TYPE = 4479, OP_TYPE_ACCELERATION_STRUCTURE = 5341,
 };
 enum { SC_UNIFORM_CONSTANT = 0, SC_INPUT = 1, SC_UNIFORM = 2, SC_OUTPUT = 3, SC_WORKGROUP = 4, SC_PRIVATE = 6, SC_FUNCTION = 7, SC_IMAGE = 11, SC_STORAGE_BUFFER = 12, SC_TASK_PAYLOAD = 5402 };
 enum { D_BLOCK = 2, D_COL_MAJOR = 5, D_ARRAY_STRIDE = 6, D_MATRIX_STRIDE = 7, D_BUILT_IN = 11, D_FLAT = 14, D_NON_WRITABLE = 24, D_LOCATION = 30, D_BINDING = 33, D_DESCRIPTOR_SET = 34, D_OFFSET = 35, D_PER_PRIMITIVE = 5271, D_NON_UNIFORM = 5300 };
@@ -52,9 +54,9 @@ static const uint32_t execution_model[STAGE_COUNT] = { 0, 4, 5, 5364, 5365 };
 /* The capabilities after Shader, in the order they are written. */
 enum {
     CAP_IMAGE_QUERY, CAP_EXTENDED_FORMATS, CAP_MESH, CAP_GROUP, CAP_VOTE, CAP_ARITHMETIC, CAP_BALLOT, CAP_SHUFFLE,
-    CAP_RUNTIME_ARRAY, CAP_NON_UNIFORM, CAP_SAMPLED_NON_UNIFORM, CAP_STORAGE_NON_UNIFORM, CAP_COUNT
+    CAP_RUNTIME_ARRAY, CAP_NON_UNIFORM, CAP_SAMPLED_NON_UNIFORM, CAP_STORAGE_NON_UNIFORM, CAP_RAY_QUERY, CAP_COUNT
 };
-static const uint16_t capability_number[CAP_COUNT] = { 50, 49, 5283, 61, 62, 63, 64, 65, 5302, 5301, 5307, 5308 };
+static const uint16_t capability_number[CAP_COUNT] = { 50, 49, 5283, 61, 62, 63, 64, 65, 5302, 5301, 5307, 5308, 4472 };
 
 /* An atomic's instruction, for an int and for a uint, from B_ATOMIC_ADD on. */
 static const uint16_t atomic_ops[][2] = {
@@ -70,6 +72,14 @@ static const uint16_t wave_ops[][3] = {
    ImageMemory (0x40 | 0x800), or of all three. */
 static const uint32_t barrier_scope[3] = { SCOPE_WORKGROUP, SCOPE_DEVICE, SCOPE_DEVICE };
 static const uint32_t barrier_semantics[3] = { 0x108, 0x848, 0x948 };
+/* What a ray query is read by, for its candidate and for the hit it kept
+   alike, from B_RAY_DISTANCE and from B_CANDIDATE_DISTANCE on: the distance,
+   the instance's custom index, the geometry, the triangle, the barycentrics
+   and the front face. */
+static const uint16_t ray_ops[] = { 6018, 6019, 6022, 6023, 6024, 6025 };
+/* Which of the two is asked about, and the kind of a hit kept that is a triangle. */
+enum { INTERSECTION_CANDIDATE = 0, INTERSECTION_COMMITTED = 1 };
+enum { COMMITTED_TRIANGLE = 1 };
 /* The inputs a group's thread is told, in BIND_GLOBAL_ID's order, then a
    wave's lane count and lane. */
 enum { GROUP_INPUTS = 6 };
@@ -121,7 +131,7 @@ struct Spirv {
     uint8_t *function_state;
     bool *constant_active, *constant_seen;
     uint32_t position_var, target_var, target1_var, vertex_index_var, instance_index_var, frag_coord_var, front_facing_var, frag_depth_var;
-    uint32_t *buffer_vars, *buffer_elements, *image_vars, *shared_vars;
+    uint32_t *buffer_vars, *buffer_elements, *image_vars, *shared_vars, *raytree_vars;
     uint32_t payload_var, indices_var, cull_var, group_vars[GROUP_INPUTS];
     Vec interface, function_order, vars, code, locals;
     uint32_t depth;
@@ -277,6 +287,11 @@ static uint32_t type_id(X *x, int ty) {
     case T_UINT: id = INTERN(OP_TYPE_INT, 32, 0); break;
     case T_FLOAT: id = INTERN(OP_TYPE_FLOAT, 32); break;
     case T_SAMPLER: id = intern(x, OP_TYPE_SAMPLER, 0, 0); break;
+    case T_RAYTREE:
+    case T_RAY_QUERY:
+        needs(x, CAP_RAY_QUERY);
+        id = intern(x, ty == T_RAYTREE ? OP_TYPE_ACCELERATION_STRUCTURE : OP_TYPE_RAY_QUERY, 0, 0);
+        break;
     default:
         if (ty_matrix(ty)) {
             inner = type_id(x, ty_vector_of(T_FLOAT, ty_dimension(ty)));
@@ -504,6 +519,18 @@ static uint32_t private_variable(X *x, uint32_t index) {
         uint32_t t = type_id(x, x->p->privates[index].ty);
         *slot = global_variable(x, SC_PRIVATE, t);
     }
+    return *slot;
+}
+
+/* A raytree, declared the first time a ray is begun in it: a stage that
+   follows none asks for no ray query. */
+static uint32_t raytree_variable(X *x, uint32_t index) {
+    uint32_t *slot = &x->raytree_vars[index];
+    if (*slot) return *slot;
+    const Global *raytree = &x->p->raytrees[index];
+    *slot = global_variable(x, SC_UNIFORM_CONSTANT, type_id(x, T_RAYTREE));
+    bind_at(x, *slot, x->sets.storage, RAYTREE_BINDING_BASE + raytree->slot);
+    if (x->names) name_of(x, *slot, raytree->name);
     return *slot;
 }
 
@@ -1208,13 +1235,48 @@ static Value wave(X *x, const Expr *e) {
     }
 }
 
-/* What a buffer, an image, a group, a mesh or a wave brings. */
+/* A ray builtin. The query is a variable the instructions are handed, never
+   loaded; the raytree is loaded where a ray is begun in it. */
+static Value ray(X *x, const Expr *e) {
+    Expr *const *args = e->args;
+    int which = (int)e->a;
+    Value nothing = { 0, T_VOID, KNOWN_NONE, { 0 } };
+    const Local *local = lookup(x, args[0]->text);
+    if (!local) return unsupported(x, "a name that was not declared"), nothing;
+    uint32_t query = local->variable;
+    switch (which) {
+    case B_RAY_BEGIN: {
+        Value world = load(x, raytree_variable(x, args[1]->a), T_RAYTREE), flags = const_uint(x, e->b);
+        Value mask = evaluate(x, args[2]), origin = evaluate(x, args[3]), least = evaluate(x, args[4]);
+        Value direction = evaluate(x, args[5]), most = evaluate(x, args[6]);
+        EMIT(&x->code, OP_RAY_QUERY_INITIALIZE, query, world.id, flags.id, mask.id, origin.id, least.id, direction.id, most.id);
+        return nothing;
+    }
+    case B_RAY_NEXT: return VALUE(OP_RAY_QUERY_PROCEED, T_BOOL, query);
+    case B_RAY_ACCEPT:
+        EMIT(&x->code, OP_RAY_QUERY_CONFIRM_INTERSECTION, query);
+        return nothing;
+    case B_RAY_MET: {
+        Value committed = const_uint(x, INTERSECTION_COMMITTED), triangle = const_uint(x, COMMITTED_TRIANGLE);
+        Value kind = VALUE(OP_RAY_QUERY_INTERSECTION_TYPE, T_UINT, query, committed.id);
+        return VALUE(OP_I_EQUAL, T_BOOL, kind.id, triangle.id);
+    }
+    default: {
+        bool candidate = which >= B_CANDIDATE_DISTANCE;
+        Value intersection = const_uint(x, candidate ? INTERSECTION_CANDIDATE : INTERSECTION_COMMITTED);
+        return VALUE(ray_ops[which - (candidate ? B_CANDIDATE_DISTANCE : B_RAY_DISTANCE)], e->ty, query, intersection.id);
+    }
+    }
+}
+
+/* What a buffer, an image, a group, a mesh, a wave or a ray brings. */
 static Value new_builtin(X *x, const Expr *e) {
     Expr *const *args = e->args;
     int which = (int)e->a;
     Value nothing = { 0, T_VOID, KNOWN_NONE, { 0 } };
     if (builtin_atomic(which)) return atomic(x, e);
     if (builtin_wave(which)) return wave(x, e);
+    if (builtin_ray(which)) return ray(x, e);
     if (builtin_barrier(which)) {
         uint32_t k = (uint32_t)(which - B_GROUP_BARRIER);
         Value execution = const_uint(x, SCOPE_WORKGROUP), memory = const_uint(x, barrier_scope[k]), semantics = const_uint(x, barrier_semantics[k]);
@@ -1654,6 +1716,11 @@ static uint32_t emit_main(X *x, const Body *body) {
 
 #define CLEAR(p, n) memset((p), 0, (size_t)(n) * sizeof *(p))
 
+static void extension(X *x, Str name) {
+    put_word(x, &x->head, (1 + name.n / 4 + 1) << 16 | OP_EXTENSION);
+    put_string(x, &x->head, name.p, name.n);
+}
+
 const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, SpirvSets sets, bool names, size_t *count,
                            const char **reason) {
     X *x = *state;
@@ -1668,7 +1735,7 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
         x->table = arena_alloc(a, size * sizeof(Slot));
         x->mask = size - 1;
         uint32_t words = p->nattributes + p->nvaryings + p->nblocks + p->ntextures + p->nfunctions * 2 + p->nprivates;
-        words += p->nbuffers * 2 + p->nimages + p->nshared;
+        words += p->nbuffers * 2 + p->nimages + p->nshared + p->nraytrees;
         uint32_t *all = arena_alloc(a, (words + 1) * 4);
         x->function_state = arena_alloc(a, p->nfunctions + 2 * p->nconstants + 1);
         if (!x->table || !all || !x->function_state) return 0;
@@ -1681,7 +1748,8 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
         x->buffer_vars = all, all += p->nbuffers;
         x->buffer_elements = all, all += p->nbuffers;
         x->image_vars = all, all += p->nimages;
-        x->shared_vars = all;
+        x->shared_vars = all, all += p->nshared;
+        x->raytree_vars = all;
         x->constant_active = (bool *)x->function_state + p->nfunctions;
         x->constant_seen = x->constant_active + p->nconstants;
         *state = x;
@@ -1702,6 +1770,7 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
     CLEAR(x->type_ids, T_COUNT);
     CLEAR(x->function_ids, p->nfunctions);
     CLEAR(x->private_vars, p->nprivates);
+    CLEAR(x->raytree_vars, p->nraytrees);
     CLEAR(x->function_state, p->nfunctions + 2 * p->nconstants);
     x->position_var = x->target_var = x->target1_var = x->vertex_index_var = x->instance_index_var = 0;
     x->frag_coord_var = x->front_facing_var = x->frag_depth_var = 0;
@@ -1745,12 +1814,8 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
     EMIT(&x->head, OP_CAPABILITY, 1);
     for (int i = 0; i < CAP_COUNT; i++)
         if (x->caps & (1u << i)) EMIT(&x->head, OP_CAPABILITY, capability_number[i]);
-    if (x->caps & (1u << CAP_MESH)) {
-        static const char extension[] = "SPV_EXT_mesh_shader";
-        uint32_t length = sizeof extension - 1;
-        put_word(x, &x->head, (1 + length / 4 + 1) << 16 | OP_EXTENSION);
-        put_string(x, &x->head, extension, length);
-    }
+    if (x->caps & (1u << CAP_MESH)) extension(x, S("SPV_EXT_mesh_shader"));
+    if (x->caps & (1u << CAP_RAY_QUERY)) extension(x, S("SPV_KHR_ray_query"));
     if (x->std450) {
         put_word(x, &x->head, (2 + 4) << 16 | OP_EXT_INST_IMPORT);
         put_word(x, &x->head, x->std450);

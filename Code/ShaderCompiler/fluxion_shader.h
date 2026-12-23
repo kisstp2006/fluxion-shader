@@ -70,9 +70,9 @@ typedef struct fx_shader_allocator {
 
 /* The targets, by number. A vertex and a fragment stage with nothing newer
    is written by every one; a compute, task or mesh stage, a buffer, an
-   image, shared memory, an atomic, a barrier, a wave operation or a table
-   only by HLSL 6.6, DXIL and SPIR-V - and, for a compute stage without a
-   task's, a mesh's, a wave's or a table's, by HLSL 5.0. A target that
+   image, shared memory, an atomic, a barrier, a wave operation, a table or a
+   ray query only by HLSL 6.6, DXIL and SPIR-V - and, for a compute stage
+   without a task's, a mesh's, a wave's, a table's or a ray's, by HLSL 5.0. A target that
    cannot say a shader fails it, saying what and where. */
 typedef enum fx_shader_target {
     FX_SHADER_GLSL_330 = 0,     /* desktop OpenGL 3.3 */
@@ -111,6 +111,8 @@ typedef enum fx_shader_type {
     FX_SHADER_TEXTURE2D_ARRAY, FX_SHADER_TEXTURE_CUBE,
     FX_SHADER_IMAGE2D, FX_SHADER_IMAGE3D, FX_SHADER_IMAGE2D_ARRAY,
     FX_SHADER_SAMPLER, /* the table's samplers, `sampler samplers[];` */
+    FX_SHADER_RAYTREE, /* the triangles rays are followed through, `raytree world : 0;` */
+    FX_SHADER_RAY_QUERY, /* a ray being followed, a local; never in a module's lists */
     FX_SHADER_TYPE_COUNT
 } fx_shader_type;
 
@@ -152,8 +154,9 @@ typedef struct fx_shader_options {
     /* SPIR-V: the set of every buffer, readonly or writable, at binding =
        slot (0 to 7), and of every image, at binding 8 + slot (2). The
        table's set (3): its samplers at binding 0, its textures at binding 1.
+       A raytree at slot n is binding 12 + n of the storage set.
        HLSL: buffer slot n is u<n>, image slot n u<8+n>, the table t0 and s0
-       of space 1; everything else is in space 0. */
+       of space 1, a raytree t<n> of space 2; everything else is in space 0. */
     uint32_t storage_set;
     uint32_t bindless_set;
     /* DXIL: the folder dxcompiler.dll and dxil.dll are in, UTF-8; null for
@@ -246,6 +249,19 @@ typedef struct fx_shader_image {
     uint32_t format; /* an fx_shader_image_format */
 } fx_shader_image;
 
+/* What rays are followed through: a top level acceleration structure. */
+typedef struct fx_shader_raytree {
+    fx_shader_string name;
+    uint32_t slot; /* 0: there is one */
+} fx_shader_raytree;
+
+/* What a shader asks of a device beyond its shader model and its SPIR-V. */
+typedef enum fx_shader_feature {
+    /* It follows rays: Direct3D 12's inline raytracing (tier 1.1), Vulkan's
+       VK_KHR_ray_query. Without it, the shader is not made. */
+    FX_SHADER_FEATURE_RAYS = 1u << 0
+} fx_shader_feature;
+
 /* How many threads a group of a compute, task or mesh stage is. */
 typedef struct fx_shader_group {
     uint32_t x, y, z;
@@ -296,6 +312,9 @@ typedef struct fx_shader_module {
     size_t buffer_count;
     const fx_shader_image *images;
     size_t image_count;
+    uint32_t features;                   /* FX_SHADER_FEATURE_* of each it asks for */
+    const fx_shader_raytree *raytrees;
+    size_t raytree_count;
 } fx_shader_module;
 
 FX_SHADER_API uint32_t fx_shader_abi_version(void);

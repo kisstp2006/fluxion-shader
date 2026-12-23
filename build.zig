@@ -199,9 +199,10 @@ fn addNative(
     c_test_mod.linkLibrary(static);
     const c_test = b.addExecutable(.{ .name = "fluxion-shader-c-tests", .root_module = c_test_mod });
     const run_c_test = b.addRunArtifact(c_test);
-    // A compute shader of the corpus, and where DXC is for its DXIL: none,
-    // and that part is skipped.
+    // A compute shader of the corpus, one that follows rays, and where DXC is
+    // for their DXIL: none, and that part is skipped.
     run_c_test.addFileArg(b.path("src/corpus/particles.fxs"));
+    run_c_test.addFileArg(b.path("src/corpus/rays.fxs"));
     if (dxc) |found| run_c_test.addDirectoryArg(found.folder);
     run_c_test.expectExitCode(0);
     const native_tests = b.step("test-native", "Run the C API tests");

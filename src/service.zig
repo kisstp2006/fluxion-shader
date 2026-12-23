@@ -30,9 +30,9 @@ pub const Problem = struct {
 
 pub const keywords = [_][]const u8{ "attribute", "varying", "uniform", "const", "private", "vertex", "fragment", "compute", "task", "mesh", "struct", "buffer", "readonly", "shared", "payload" };
 pub const control = [_][]const u8{ "if", "else", "for", "while", "return", "discard" };
-pub const constants = [_][]const u8{ "true", "false" };
+pub const constants = [_][]const u8{ "true", "false", "ray_first_hit", "ray_all_solid", "ray_all_candidates", "ray_skip_back", "ray_skip_front" };
 
-/// Every type's name, `void` to `sampler`.
+/// Every type's name, `void` to `ray_query`.
 pub const types = blk: {
     const fields = fx_meta.enumFields(@typeInfo(ast.Type).@"enum");
     var names: [fields.len][]const u8 = undefined;
@@ -143,6 +143,22 @@ pub const builtin_docs = [_]struct { name: []const u8, params: []const u8, doc: 
     .{ .name = "wave_xor", .params = "value", .doc = "The bits an odd number of the wave's threads have in `value`." },
     .{ .name = "wave_prefix_sum", .params = "value", .doc = "`value` added up over the threads of the wave before this one." },
     .{ .name = "wave_prefix_product", .params = "value", .doc = "`value` multiplied over the threads of the wave before this one." },
+    .{ .name = "ray_begin", .params = "ray, world, mask, origin, least, direction, most, words", .doc = "Starts a ray through a raytree, from `origin` along `direction`, meeting what is from `least` to `most` directions away and in an instance whose mask shares a bit with `mask`. `words` may be left out, or joined by `|`: `ray_first_hit` stops at the first hit kept, `ray_all_solid` and `ray_all_candidates` say what every triangle is, `ray_skip_back` and `ray_skip_front` pass through a side." },
+    .{ .name = "ray_next", .params = "ray", .doc = "Takes the ray on to its next candidate - a triangle that is not solid, for the shader to judge - and whether there is one. The condition of a `while`, or a statement of its own where every triangle is solid. Solid triangles are kept on the way." },
+    .{ .name = "ray_accept", .params = "ray", .doc = "Keeps the candidate as a hit, and so the nearest so far; a candidate not accepted is passed through. Inside `while (ray_next(ray))`." },
+    .{ .name = "ray_met", .params = "ray", .doc = "Whether the ray has kept a hit: a bool, to ask once `ray_next` gives false. What is read of the hit is read only where this is true." },
+    .{ .name = "ray_distance", .params = "ray", .doc = "How far along the ray its hit is, in lengths of its direction: a float." },
+    .{ .name = "ray_instance", .params = "ray", .doc = "The number the program gave the instance the ray hit, 24 bits: a uint." },
+    .{ .name = "ray_geometry", .params = "ray", .doc = "Which geometry of its instance the ray hit, by its place there: a uint." },
+    .{ .name = "ray_triangle", .params = "ray", .doc = "Which triangle of its geometry the ray hit, by its place there: a uint." },
+    .{ .name = "ray_corners", .params = "ray", .doc = "Where on its triangle the ray hit, as a vec2: how much of the second corner and of the third; the first has the rest, `1.0 - c.x - c.y`." },
+    .{ .name = "ray_front", .params = "ray", .doc = "Whether the ray hit the front of its triangle: a bool." },
+    .{ .name = "candidate_distance", .params = "ray", .doc = "How far along the ray the candidate is, in lengths of its direction: a float." },
+    .{ .name = "candidate_instance", .params = "ray", .doc = "The number the program gave the candidate's instance, 24 bits: a uint." },
+    .{ .name = "candidate_geometry", .params = "ray", .doc = "Which geometry of its instance the candidate is in, by its place there: a uint." },
+    .{ .name = "candidate_triangle", .params = "ray", .doc = "Which triangle of its geometry the candidate is, by its place there: a uint." },
+    .{ .name = "candidate_corners", .params = "ray", .doc = "Where on the candidate the ray is, as a vec2: how much of the second corner and of the third; the first has the rest, `1.0 - c.x - c.y`." },
+    .{ .name = "candidate_front", .params = "ray", .doc = "Whether the candidate shows the ray its front: a bool." },
 };
 
 pub const type_docs = [_]Word{
@@ -172,6 +188,8 @@ pub const type_docs = [_]Word{
     .{ .name = "image3d", .detail = "image3d FORMAT NAME : SLOT;", .doc = "A volume written and read texel by texel, at an ivec3." },
     .{ .name = "image2d_array", .detail = "image2d_array FORMAT NAME : SLOT;", .doc = "Layers of a picture written and read texel by texel, at an ivec3 whose z is the layer." },
     .{ .name = "sampler", .detail = "sampler NAME[];", .doc = "The table's samplers, apart from its textures: `texture2d(pictures[i], samplers[j])` is a texture of the table with one of them, to `sample`." },
+    .{ .name = "raytree", .detail = "raytree NAME : SLOT;", .doc = "The triangles rays are followed through, a top level acceleration structure the program builds: `raytree world : 0;`." },
+    .{ .name = "ray_query", .detail = "ray_query NAME;", .doc = "A ray being followed: a local of a compute or a fragment stage or of a function they call, started with `ray_begin` and never copied, passed or returned." },
 };
 
 pub const keyword_docs = [_]Word{
@@ -198,6 +216,11 @@ pub const keyword_docs = [_]Word{
     .{ .name = "discard", .detail = "discard;", .doc = "This pixel is not drawn at all. The fragment stage only." },
     .{ .name = "true", .detail = "bool", .doc = "Yes." },
     .{ .name = "false", .detail = "bool", .doc = "No." },
+    .{ .name = "ray_first_hit", .detail = "ray_begin(..., ray_first_hit)", .doc = "The ray stops at the first hit it keeps, whichever is nearest: a shadow only asks whether there is one." },
+    .{ .name = "ray_all_solid", .detail = "ray_begin(..., ray_all_solid)", .doc = "Every triangle is solid, however the raytree was built: none is a candidate." },
+    .{ .name = "ray_all_candidates", .detail = "ray_begin(..., ray_all_candidates)", .doc = "Every triangle is a candidate, however the raytree was built: none is kept without `ray_accept`." },
+    .{ .name = "ray_skip_back", .detail = "ray_begin(..., ray_skip_back)", .doc = "The ray passes through a triangle whose back it meets." },
+    .{ .name = "ray_skip_front", .detail = "ray_begin(..., ray_skip_front)", .doc = "The ray passes through a triangle whose front it meets." },
 };
 
 /// Every word of the language's and how it is shown, so that a word is one
@@ -852,6 +875,34 @@ test "names are coloured by what they are, and the comments are kept" {
         .{ "2.0", .number },
     }) |w| {
         const at: u32 = @intCast(std.mem.findLast(u8, example, w[0]).?);
+        const found = for (a.tokens) |t| {
+            if (t.start == at) break t;
+        } else return error.TestExpectedEqual;
+        try testing.expectEqual(w[1], found.kind);
+    }
+}
+
+test "a raytree and a ray are declared, and their words are coloured" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const source =
+        \\// The world.
+        \\raytree world : 0;
+        \\compute(8) {
+        \\    ray_query ray;
+        \\    ray_begin(ray, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0, ray_all_solid);
+        \\    ray_next(ray);
+        \\}
+    ;
+    const a = try analyze(testing.allocator, arena.allocator(), source);
+    try testing.expectEqual(@as(usize, 0), a.problems.len);
+    try testing.expectEqual(@as(usize, 2), a.declarations.len);
+    try testing.expectEqualStrings("world", a.declarations[0].name);
+    try testing.expectEqualStrings("The world.", a.declarations[0].doc.?);
+    try testing.expectEqualStrings("ray", a.declarations[1].name);
+    const Want = struct { []const u8, TokenKind };
+    for ([_]Want{ .{ "raytree", .type }, .{ "ray_query", .type }, .{ "ray_begin", .builtin }, .{ "ray_all_solid", .constant }, .{ "world,", .variable } }) |w| {
+        const at: u32 = @intCast(std.mem.find(u8, source, w[0]).?);
         const found = for (a.tokens) |t| {
             if (t.start == at) break t;
         } else return error.TestExpectedEqual;

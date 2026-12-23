@@ -5,7 +5,12 @@
    complains again. */
 #include "internal.h"
 
-typedef struct Local { Str name; uint8_t ty; uint32_t depth; } Local;
+typedef struct Local { Str name; uint8_t ty; uint32_t depth; uint32_t ray; } Local; /* ray: a ray_query's bit in Rays */
+
+/* The ray queries that are begun, and those that are at a candidate, on every
+   way to what is being read: a bit each. */
+typedef struct Rays { uint32_t begun, candidate; } Rays;
+static Rays on_both(Rays a, Rays b) { return (Rays){ a.begun & b.begun, a.candidate & b.candidate }; }
 
 typedef struct S {
     Ctx *c;
@@ -16,11 +21,15 @@ typedef struct S {
     uint8_t returns;
     bool *used_textures, *used_blocks, *written_varyings;
     bool indexing;
-    bool *used_buffers, *used_images;
+    bool *used_buffers, *used_images, *used_raytrees;
     bool writing;              /* what an `=` writes to is being read */
     bool constant;             /* a constant's value is being read */
     const Expr *whole;         /* the call that is a whole statement, or a declaration's or an `=`'s whole value */
     const Expr *statement;     /* the call that is a whole statement */
+    const Expr *condition;     /* what is the whole condition of a `while` or an `if` */
+    Rays rays;
+    uint32_t ray_count;        /* the ray queries this stage or function declared */
+    uint32_t advanced;         /* the bit of the one the condition being read takes on, or none */
     const Expr *read_texture;  /* the first argument of the builtin being read: where a combined texture may be */
     uint32_t function;         /* the function being read, when `where` says one is */
     uint8_t *needs;            /* per function, a bit per NEED_* */
@@ -28,9 +37,13 @@ typedef struct S {
 } S;
 
 /* What only some stages have, which a function has if a stage that calls it
-   has it: a group of threads; and the neighbouring pixels a slope is taken
-   from. */
-enum { NEED_GROUP, NEED_DERIVATIVES, NEED_COUNT };
+   has it: a group of threads; the neighbouring pixels a slope is taken from;
+   and rays. */
+enum { NEED_GROUP, NEED_DERIVATIVES, NEED_RAYS, NEED_COUNT };
+static bool stage_has(int stage, int what) {
+    if (what == NEED_RAYS) return stage == WHERE_FRAGMENT || stage == WHERE_COMPUTE;
+    return stage_has_group(stage) == (what == NEED_GROUP);
+}
 
 /* What every target that writes a compute, task or mesh stage can run. */
 enum {
@@ -43,6 +56,7 @@ enum {
     MAX_MESH_SHARED_BYTES = 28672,
     MAX_PAYLOAD_BYTES = 16384
 };
+enum { MAX_RAY_QUERIES = 32 }; /* of one stage or function: the bits of Rays */
 
 #define R(offset, ...) report(s->c, (offset), __VA_ARGS__)
 #define G(t) type_glsl[t]
@@ -115,10 +129,23 @@ static bool is_target_type(Str s) {
     return false;
 }
 
+/* What only a shader with a raytree has: the words of rays, here and in the
+   HLSL written for one. In any other shader they are names like any other. */
+static bool is_ray_word(Str t) {
+    static const char *const hlsl[] = { "RayDesc", "RayQuery", "RaytracingAccelerationStructure", "COMMITTED_TRIANGLE_HIT" };
+    for (unsigned i = 0; i < sizeof hlsl / sizeof hlsl[0]; i++)
+        if (str_is(t, hlsl[i])) return true;
+    uint32_t after;
+    return starts(t, "RAY_FLAG_", &after);
+}
+
 static void check_name(S *s, Str t, uint32_t offset) {
-    if (type_from_name(t) >= 0) { R(offset, "`%S` is a type, so nothing may be called that", t); return; }
-    if (builtin_find(t) >= 0) { R(offset, "`%S` is a function this language brings with it", t); return; }
-    if (is_reserved(t) || is_target_type(t)) { R(offset, "`%S` means something to GLSL or to HLSL, so it cannot be a name here", t); return; }
+    int ty = type_from_name(t), builtin = builtin_find(t);
+    bool rays = s->p->nraytrees > 0;
+    if (!rays && (ty_ray(ty) || builtin_ray(builtin))) return;
+    if (ty >= 0) { R(offset, "`%S` is a type, so nothing may be called that", t); return; }
+    if (builtin >= 0) { R(offset, "`%S` is a function this language brings with it", t); return; }
+    if (is_reserved(t) || is_target_type(t) || (rays && is_ray_word(t))) { R(offset, "`%S` means something to GLSL or to HLSL, so it cannot be a name here", t); return; }
     for (uint32_t i = 0; i + 1 < t.n; i++)
         if (t.p[i] == '_' && t.p[i + 1] == '_') { R(offset, "`%S` has two underscores in a row, which GLSL keeps for itself", t); return; }
     bool gl = t.n >= 3 && memcmp(t.p, "gl_", 3) == 0, fluxion = t.n >= 7;
@@ -258,7 +285,8 @@ static void lay_out_struct(S *s, Struct *st) {
 }
 
 /* Slots: a buffer, readonly or not, is bound as storage, to one of eight
-   slots; an image to one of four, bound after them. */
+   slots; an image to one of four, bound after them; a raytree to one, after
+   those. */
 static void resource_slots(S *s) {
     const Program *p = s->p;
     for (uint32_t i = 0; i < p->nbuffers; i++) {
@@ -284,6 +312,11 @@ static void resource_slots(S *s) {
                 R(image->offset, "two images share slot %u", image->slot);
                 break;
             }
+    }
+    for (uint32_t i = 0; i < p->nraytrees; i++) {
+        const Global *raytree = &p->raytrees[i];
+        if (raytree->slot >= RAYTREE_SLOTS) R(raytree->offset, "a raytree's slot is 0: a shader follows its rays through one");
+        else if (i > 0) R(raytree->offset, "a second raytree; a shader follows its rays through one");
     }
 }
 
@@ -311,7 +344,7 @@ static void clash(S *s, const uint32_t *slot, size_t stride, uint32_t i, uint32_
 static void check_declarations(S *s) {
     Program *p = s->p;
     uint32_t total = p->nattributes + p->nvaryings + p->ntextures + p->nconstants + p->nprivates + p->nfunctions + p->nblocks, size = 16;
-    total += p->nbuffers + p->nimages + p->nshared + p->npayload + p->nstructs;
+    total += p->nbuffers + p->nimages + p->nshared + p->npayload + p->nstructs + p->nraytrees;
     for (uint32_t i = 0; i < p->nblocks; i++) total += p->blocks[i].nfields;
     while (size < total * 2) size *= 2;
     Seen seen = { arena_alloc(s->c->scratch, size * sizeof(Str)), size - 1 };
@@ -322,7 +355,7 @@ static void check_declarations(S *s) {
         Global *a = &p->attributes[i];
         declare_global(s, &seen, a->name, a->offset);
         clash(s, &p->attributes[0].slot, sizeof(Global), i, a->offset, "attributes");
-        if (ty_bound(a->ty) || a->ty == T_BOOL || a->ty == T_VOID) R(a->offset, "an attribute cannot be %s", G(a->ty));
+        if (ty_bound(a->ty) || ty_ray(a->ty) || a->ty == T_BOOL || a->ty == T_VOID) R(a->offset, "an attribute cannot be %s", G(a->ty));
     }
     for (uint32_t i = 0; i < p->nvaryings; i++) {
         Global *v = &p->varyings[i];
@@ -347,6 +380,7 @@ static void check_declarations(S *s) {
         Constant *k = &p->constants[i];
         declare_global(s, &seen, k->name, k->offset);
         if (ty_bound(k->ty)) R(k->offset, ty_texture(k->ty) ? "a texture is not a constant" : "a sampler is not a constant");
+        if (ty_ray(k->ty)) R(k->offset, "a %s is not a constant", G(k->ty));
     }
     for (uint32_t i = 0; i < p->nprivates; i++) {
         Global *v = &p->privates[i];
@@ -357,9 +391,12 @@ static void check_declarations(S *s) {
         Function *f = &p->functions[i];
         declare_global(s, &seen, f->name, f->offset);
         if (f->returns == T_SAMPLER) R(f->offset, "a sampler is read as part of a texture, `texture2d(pictures[i], samplers[j])`, and a function does not return one");
+        if (ty_ray(f->returns)) R(f->offset, "a function does not return a %s", G(f->returns));
         for (uint32_t j = 0; j < f->nparams; j++) {
             check_name(s, f->params[j].name, f->params[j].offset);
             if (f->params[j].ty == T_SAMPLER) R(f->params[j].offset, "a sampler is read as part of a texture, `texture2d(pictures[i], samplers[j])`, and is not passed in");
+            if (f->params[j].ty == T_RAYTREE) R(f->params[j].offset, "a raytree is not passed in: a function names the one the shader declared");
+            if (f->params[j].ty == T_RAY_QUERY) R(f->params[j].offset, "a ray_query is not passed in: the function that follows the ray declares it");
             for (uint32_t k = 0; k < j; k++)
                 if (str_eq(f->params[k].name, f->params[j].name)) {
                     R(f->params[j].offset, "`%S` is already a parameter of `%S`", f->params[j].name, f->name);
@@ -388,6 +425,10 @@ static void check_declarations(S *s) {
     for (uint32_t i = 0; i < p->nimages; i++) {
         declare_global(s, &seen, p->images[i].name, p->images[i].offset);
         use(s, USES_IMAGE, p->images[i].offset);
+    }
+    for (uint32_t i = 0; i < p->nraytrees; i++) {
+        declare_global(s, &seen, p->raytrees[i].name, p->raytrees[i].offset);
+        use(s, USES_RAYS, p->raytrees[i].offset);
     }
     resource_slots(s);
     for (uint32_t i = 0; i < p->nshared; i++) {
@@ -495,10 +536,10 @@ static int binary_result(S *s, int op, int l, int r, uint32_t offset) {
 static int expression(S *s, Expr *e);
 
 /* Whether the stage being read has what `need_what` says: a group of
-   threads, or the neighbouring pixels a slope is taken from. A function has
-   it if every stage that calls it has, which is asked once they are known. */
+   threads, the neighbouring pixels a slope is taken from, or rays. A function
+   has it if every stage that calls it has, which is asked once they are known. */
 static bool in_group(S *s, int need_what, uint32_t offset) {
-    if (s->where != WHERE_FUNCTION) return need_what == NEED_GROUP ? stage_has_group(s->where) : !stage_has_group(s->where);
+    if (s->where != WHERE_FUNCTION) return stage_has(s->where, need_what);
     if (s->constant) return true;
     uint32_t bit = 1u << need_what, f = s->function;
     if (!(s->needs[f] & bit)) {
@@ -515,8 +556,8 @@ static int mesh_output(S *s, Expr *e, int ty) {
     return ty;
 }
 
-/* A buffer, an image, shared memory and the payload, by name; -1 if `e`
-   names none of them. */
+/* A buffer, an image, a raytree, shared memory and the payload, by name; -1
+   if `e` names none of them. */
 static int new_name(S *s, Expr *e) {
     Program *p = s->p;
     Str t = e->text;
@@ -533,6 +574,11 @@ static int new_name(S *s, Expr *e) {
             s->used_images[i] = true;
             if (s->constant) return R(e->offset, "a constant is worked out before the shader runs, and `%S` is not known then", t), T_VOID;
             return p->images[i].ty;
+        }
+    for (uint32_t i = 0; i < p->nraytrees; i++)
+        if (str_eq(p->raytrees[i].name, t)) {
+            s->used_raytrees[i] = true;
+            return R(e->offset, "`%S` is a raytree, and only `ray_begin` takes one, as its second argument", t), T_VOID;
         }
     for (uint32_t i = 0; i < p->nshared; i++)
         if (str_eq(p->shared[i].name, t)) {
@@ -582,6 +628,8 @@ static int name_expr(S *s, Expr *e) {
     for (uint32_t i = s->locals.n; i-- > 0;)
         if (str_eq(LOCALS[i].name, t)) {
             e->bind = BIND_LOCAL;
+            if (LOCALS[i].ty == T_RAY_QUERY)
+                return R(e->offset, "`%S` is a ray_query, which the `ray_` and `candidate_` functions take as their first argument, and which is not copied, passed or returned", t), T_VOID;
             return LOCALS[i].ty;
         }
     for (uint32_t i = 0; i < p->nconstants; i++)
@@ -784,6 +832,94 @@ static bool atomic_place(S *s, const Expr *dest, int ty) {
     return R(dest->offset, "an atomic works on what other threads see - a writable buffer, shared memory or an image - and this is none of them"), false;
 }
 
+/* The ray query a ray builtin's first argument names, or null. */
+static const Local *ray_local(S *s, Expr *e) {
+    for (uint32_t i = s->locals.n; e->kind == E_NAME && i-- > 0;) {
+        if (!str_eq(LOCALS[i].name, e->text)) continue;
+        if (LOCALS[i].ty != T_RAY_QUERY) break;
+        e->bind = BIND_LOCAL, e->ty = T_RAY_QUERY;
+        return &LOCALS[i];
+    }
+    R(e->offset, "a ray is followed in a local declared for it, `ray_query ray;`, and this is not one");
+    return 0;
+}
+
+/* The raytree `ray_begin`'s second argument names. */
+static bool raytree_named(S *s, Expr *e) {
+    bool hidden = e->kind != E_NAME;
+    for (uint32_t i = 0; i < s->locals.n && !hidden; i++) hidden = str_eq(LOCALS[i].name, e->text);
+    for (uint32_t i = 0; i < s->p->nraytrees && !hidden; i++) {
+        if (!str_eq(s->p->raytrees[i].name, e->text)) continue;
+        e->bind = BIND_RAYTREE, e->a = i, e->ty = T_RAYTREE;
+        return s->used_raytrees[i] = true;
+    }
+    return R(e->offset, "`ray_begin` follows a ray through a raytree the shader declares, `raytree world : 0;`, and this is not one"), false;
+}
+
+/* `ray_first_hit | ray_skip_back`: RAY_* bits, by name and known here. */
+static bool ray_words_of(S *s, const Expr *e, uint32_t *bits) {
+    if (e->kind == E_BINARY && e->op == O_BIT_OR) return ray_words_of(s, e->x, bits) && ray_words_of(s, e->y, bits);
+    for (int i = 0; e->kind == E_NAME && i < RAY_WORD_COUNT; i++)
+        if (str_is(e->text, ray_words[i].name)) return *bits |= ray_words[i].bit, true;
+    return R(e->offset, "how a ray is followed is said with `ray_first_hit`, `ray_all_solid`, `ray_all_candidates`, `ray_skip_back` and `ray_skip_front`, joined by `|`"), false;
+}
+
+/* `ray_begin(ray, world, mask, origin, least, direction, most, words)`. */
+static void ray_begin(S *s, Expr *e, const Local *ray) {
+    enum { MASK = 2, WORDS = 7 }; /* the first argument with a value, and the words after the last */
+    static const uint8_t wanted[WORDS] = { T_RAY_QUERY, T_RAYTREE, T_UINT, T_VEC3, T_FLOAT, T_VEC3, T_FLOAT };
+    static const char *const what[WORDS] = { 0, 0, "the mask", "where the ray starts", "the least distance", "the ray's direction", "the most distance" };
+    Expr **args = e->args;
+    if (s->statement != e) R(e->offset, "`ray_begin` is a statement of its own");
+    raytree_named(s, args[1]);
+    for (uint32_t i = MASK; i < WORDS; i++) coerce(s, args[i], wanted[i], args[i]->ty, what[i]);
+    uint32_t bits = 0;
+    if (e->nargs > WORDS && ray_words_of(s, args[WORDS], &bits)) {
+        if ((bits & RAY_ALL_SOLID) && (bits & RAY_ALL_CANDIDATES)) R(args[WORDS]->offset, "every triangle is solid or every one is a candidate, not both");
+        if ((bits & RAY_SKIP_BACK) && (bits & RAY_SKIP_FRONT)) R(args[WORDS]->offset, "a ray that skips the back and the front of every triangle meets none");
+    }
+    /* The words are kept as bits, and are no value the emitters would write. */
+    e->b = bits;
+    e->nargs = WORDS;
+    s->rays.begun |= ray->ray;
+    s->rays.candidate &= ~ray->ray;
+}
+
+/* A ray builtin: its query by name, then what only some places have - a ray
+   begun, and a candidate, which is inside `while (ray_next(ray))`. */
+static int ray_builtin(S *s, Expr *e, int which) {
+    const Builtin *f = &builtins[which];
+    const char *name = f->name;
+    enum { VALUES_FROM = 2, VALUES_TO = 7 }; /* the arguments that are values: not the query, the raytree and the words */
+    for (uint32_t i = which == B_RAY_BEGIN ? VALUES_FROM : 1; i < e->nargs && i < VALUES_TO; i++) expression(s, e->args[i]);
+    if (e->nargs < f->min_args || e->nargs > f->max_args) {
+        if (which == B_RAY_BEGIN) return R(e->offset, "`ray_begin(ray, world, mask, origin, least, direction, most)` takes 7 arguments, or 8 with how the ray is followed, and this passes %u", e->nargs), T_VOID;
+        return R(e->offset, "`%s` takes 1 argument, and this passes %u", name, e->nargs), T_VOID;
+    }
+    if (!in_group(s, NEED_RAYS, e->offset)) return R(e->offset, "`%s` follows a ray, which the compute and the fragment stage can, and the %s stage cannot", name, stage_name[s->where]), T_VOID;
+    const Local *ray = ray_local(s, e->args[0]);
+    if (!ray) return T_VOID;
+    if (which == B_RAY_BEGIN) return ray_begin(s, e, ray), T_VOID;
+    if (!(s->rays.begun & ray->ray)) return R(e->offset, "`%S` is not begun on every way here: `ray_begin(%S, ...)` comes first", ray->name, ray->name), T_VOID;
+    if (which == B_RAY_NEXT) {
+        s->rays.candidate &= ~ray->ray;
+        if (s->condition == e) s->advanced = ray->ray;
+        else if (s->statement != e) return R(e->offset, "`ray_next` is the whole condition of a `while` or an `if`, or a statement of its own"), T_VOID;
+        return T_BOOL;
+    }
+    if ((which == B_RAY_ACCEPT || which >= B_CANDIDATE_DISTANCE) && !(s->rays.candidate & ray->ray))
+        return R(e->offset, "`%s` is about the candidate a ray is at, which it is inside `while (ray_next(%S)) { ... }`", name, ray->name), T_VOID;
+    switch (which) {
+    case B_RAY_ACCEPT:
+        if (s->statement != e) R(e->offset, "`ray_accept` is a statement of its own");
+        return T_VOID;
+    case B_RAY_MET: case B_RAY_FRONT: case B_CANDIDATE_FRONT: return T_BOOL;
+    case B_RAY_DISTANCE: case B_CANDIDATE_DISTANCE: return T_FLOAT;
+    case B_RAY_CORNERS: case B_CANDIDATE_CORNERS: return T_VEC2;
+    default: return T_UINT; /* the instance, the geometry and the triangle */
+    }
+}
+
 /* What a compute, task or mesh stage, a buffer, an image or a wave brings. */
 static int new_builtin(S *s, Expr *e, int which, const int *ty) {
     const Builtin *f = &builtins[which];
@@ -849,6 +985,7 @@ static bool table_element(const Program *p, const Expr *x, bool sampler) {
 }
 
 static int builtin_call(S *s, Expr *e, int which) {
+    if (builtin_ray(which)) return ray_builtin(s, e, which);
     const Builtin *f = &builtins[which];
     const char *name = f->name;
     Expr **args = e->args;
@@ -992,7 +1129,7 @@ static int construct(S *s, Expr *e, int ty) {
 
 static int call_expr(S *s, Expr *e) {
     int ty = type_from_name(e->text);
-    if (ty >= 0) return construct(s, e, ty);
+    if (ty >= 0 && !ty_ray(ty)) return construct(s, e, ty);
     Program *p = s->p;
     for (uint32_t fi = 0; fi < p->nfunctions; fi++) {
         Function *f = &p->functions[fi];
@@ -1066,8 +1203,13 @@ static void declare_local(S *s, Str t, int ty, uint32_t offset) {
     check_name(s, t, offset);
     for (uint32_t i = 0; i < s->locals.n; i++)
         if (LOCALS[i].depth == s->depth && str_eq(LOCALS[i].name, t)) R(offset, "`%S` is already declared here", t);
+    uint32_t ray = 0;
+    if (ty == T_RAY_QUERY) {
+        if (s->ray_count == MAX_RAY_QUERIES) R(offset, "a stage or a function has at most %u ray queries", (unsigned)MAX_RAY_QUERIES);
+        else ray = 1u << s->ray_count++;
+    }
     Local *l = VEC_PUSH(s->c->scratch, &s->locals, Local);
-    if (l) *l = (Local){ t, (uint8_t)ty, s->depth };
+    if (l) *l = (Local){ t, (uint8_t)ty, s->depth, ray };
 }
 
 static void pop_scope(S *s) {
@@ -1076,8 +1218,10 @@ static void pop_scope(S *s) {
 }
 
 static void declare_statement(S *s, Declare *d, uint32_t offset) {
-    if (ty_bound(d->ty) || d->ty == T_VOID) R(offset, "a local cannot be %s", G(d->ty));
-    if (d->value) coerce(s, d->value, d->ty, expression(s, d->value), "this value");
+    if (ty_bound(d->ty) || d->ty == T_VOID || d->ty == T_RAYTREE) R(offset, "a local cannot be %s", G(d->ty));
+    if (d->ty == T_RAY_QUERY) use(s, USES_RAYS, offset);
+    if (d->ty == T_RAY_QUERY && d->value) R(offset, "a ray_query has no first value: it is declared, `ray_query %S;`, and begun with `ray_begin`", d->name);
+    else if (d->value) coerce(s, d->value, d->ty, expression(s, d->value), "this value");
     declare_local(s, d->name, d->ty, offset);
 }
 
@@ -1169,6 +1313,42 @@ bool writes_to(const Body *b, int binding) {
     return false;
 }
 
+/* A condition, and the ray queries as they are inside what it is of: the one
+   it takes on is at a candidate there. */
+static int condition(S *s, Expr *e) {
+    s->condition = e;
+    s->advanced = 0;
+    return expression(s, e);
+}
+
+static void conditional(S *s, Stmt *st) {
+    int ty = condition(s, st->expr);
+    if (ty != T_VOID && ty != T_BOOL) R(st->expr->offset, "an `if` takes a bool, not %s", G(ty));
+    Rays before = s->rays, after;
+    s->rays.candidate |= s->advanced;
+    body(s, st->body);
+    /* A way that returns goes nowhere from here. */
+    after = s->ray_count && returns_everywhere(st->body) ? before : s->rays;
+    s->rays = before;
+    if (st->has_else) {
+        body(s, st->other);
+        if (s->ray_count && returns_everywhere(st->body)) after = s->rays;
+        else if (s->ray_count && returns_everywhere(st->other)) s->rays = after;
+    }
+    s->rays = on_both(s->rays, after);
+}
+
+/* A loop's body, which may not run, or run again: a candidate it starts at and
+   leaves behind is not there the second time. */
+static void loop_body(S *s, Body b, uint32_t advanced, uint32_t offset) {
+    Rays before = s->rays;
+    s->rays.candidate |= advanced;
+    body(s, b);
+    if ((before.candidate & ~s->rays.candidate) && !returns_everywhere(b))
+        R(offset, "this loop starts at a ray's candidate and takes the ray on, so a second time around it is at another");
+    s->rays = on_both(before, s->rays);
+}
+
 static void statement(S *s, Stmt *st) {
     switch (st->kind) {
     case S_DECLARE:
@@ -1184,13 +1364,7 @@ static void statement(S *s, Stmt *st) {
         expression(s, st->expr);
         if (st->expr->kind != E_CALL) R(st->offset, "this does nothing");
         break;
-    case S_CONDITIONAL: {
-        int ty = expression(s, st->expr);
-        if (ty != T_VOID && ty != T_BOOL) R(st->expr->offset, "an `if` takes a bool, not %s", G(ty));
-        body(s, st->body);
-        if (st->has_else) body(s, st->other);
-        break;
-    }
+    case S_CONDITIONAL: conditional(s, st); break;
     case S_LOOP:
         s->depth++;
         if (st->has_init) declare_statement(s, &st->decl, st->offset);
@@ -1199,13 +1373,13 @@ static void statement(S *s, Stmt *st) {
             if (ty != T_VOID && ty != T_BOOL) R(st->expr->offset, "a `for` runs while a bool is true, not %s", G(ty));
         }
         if (st->has_step) assignment(s, &st->assign, st->offset);
-        body(s, st->body);
+        loop_body(s, st->body, 0, st->offset);
         pop_scope(s);
         break;
     case S_WHILE: {
-        int ty = expression(s, st->expr);
+        int ty = condition(s, st->expr);
         if (ty != T_VOID && ty != T_BOOL) R(st->expr->offset, "a `while` runs while a bool is true, not %s", G(ty));
-        body(s, st->body);
+        loop_body(s, st->body, s->advanced, st->offset);
         break;
     }
     case S_RETURN:
@@ -1231,6 +1405,8 @@ static void enter(S *s, int where, int returns) {
     s->returns = (uint8_t)returns;
     s->depth = 0;
     s->locals.n = 0;
+    s->rays = (Rays){ 0 };
+    s->ray_count = 0;
 }
 
 /* --------------------------------------------------------------- the stages */
@@ -1365,6 +1541,10 @@ static void function_needs(S *s) {
     for (uint32_t f = 0; f < p->nfunctions; f++)
         for (int stage = 0; stage < STAGE_COUNT; stage++) {
             if (!(p->reach[f] & (1u << stage))) continue;
+            if ((s->needs[f] & (1u << NEED_RAYS)) && !stage_has(stage, NEED_RAYS)) {
+                R(s->needs_at[f * NEED_COUNT + NEED_RAYS], "`%S` follows a ray, which the compute and the fragment stage can, and the %s stage, which cannot, calls it", p->functions[f].name, stage_name[stage]);
+                break;
+            }
             bool group = stage_has_group(stage);
             if ((s->needs[f] & (1u << NEED_GROUP)) && !group) {
                 R(s->needs_at[f * NEED_COUNT + NEED_GROUP], "`%S` uses what a group of threads shares, and the %s stage, which has no group, calls it", p->functions[f].name, stage_name[stage]);
@@ -1380,7 +1560,7 @@ static void function_needs(S *s) {
 void check(Ctx *c, Program *p) {
     S state = { .c = c, .p = p }, *s = &state;
     check_declarations(s);
-    uint32_t flags = p->ntextures + p->nblocks + p->nvaryings + p->nbuffers + p->nimages + 1;
+    uint32_t flags = p->ntextures + p->nblocks + p->nvaryings + p->nbuffers + p->nimages + p->nraytrees + 1;
     bool *used = arena_alloc(c->scratch, flags);
     s->needs = arena_alloc(c->scratch, p->nfunctions + 1);
     s->needs_at = arena_alloc(c->scratch, (p->nfunctions * NEED_COUNT + 1) * sizeof(uint32_t));
@@ -1394,6 +1574,7 @@ void check(Ctx *c, Program *p) {
     s->written_varyings = used + p->ntextures + p->nblocks;
     s->used_buffers = s->written_varyings + p->nvaryings;
     s->used_images = s->used_buffers + p->nbuffers;
+    s->used_raytrees = s->used_images + p->nimages;
 
     s->constant = true;
     for (uint32_t i = 0; i < p->nconstants; i++) {
@@ -1439,4 +1620,6 @@ void check(Ctx *c, Program *p) {
         if (!s->used_buffers[i]) R(p->buffers[i].offset, "`%S` is declared and never used; a driver would remove it and binding it would then fail", p->buffers[i].name);
     for (uint32_t i = 0; i < p->nimages; i++)
         if (!s->used_images[i]) R(p->images[i].offset, "`%S` is declared and never used; a driver would remove it and binding it would then fail", p->images[i].name);
+    for (uint32_t i = 0; i < p->nraytrees; i++)
+        if (!s->used_raytrees[i]) R(p->raytrees[i].offset, "`%S` is declared and no ray is begun in it; a driver would remove it and binding it would then fail", p->raytrees[i].name);
 }

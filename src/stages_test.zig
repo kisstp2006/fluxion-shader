@@ -309,3 +309,166 @@ test "the stages go together one way" {
         \\compute(64, 64) { }
     , "a compute stage's group is at most 1024 threads");
 }
+
+test "a shader that follows rays says so, and which raytree is bound where" {
+    var module = try compileModern(source("rays"), .modern);
+    defer module.deinit();
+    try testing.expect(module.uses_rays);
+    try testing.expectEqual(@as(usize, 1), module.raytrees.len);
+    try testing.expectEqualStrings("world", module.raytrees[0].name);
+    try testing.expectEqual(@as(u32, 0), module.raytrees[0].slot);
+    try testing.expectEqual(op.version_1_5, module.spirv_version);
+
+    var without = try compileModern(source("particles"), .modern);
+    defer without.deinit();
+    try testing.expect(!without.uses_rays);
+    try testing.expectEqual(@as(usize, 0), without.raytrees.len);
+}
+
+test "a ray is HLSL's RayQuery, its raytree in a register space of its own" {
+    var module = try compileModern(source("rays"), .modern);
+    defer module.deinit();
+    const hlsl = module.output(.hlsl_66).text.compute;
+    try expectContains(hlsl, "RaytracingAccelerationStructure world : register(t0, space2);");
+    try expectContains(hlsl, "Texture2D leaves : register(t0);");
+    try expectContains(hlsl, "RayQuery<RAY_FLAG_NONE> ray;");
+    try expectContains(hlsl, "ray.TraceRayInline(world, RAY_FLAG_NONE, 0xFFu, fluxion_ray(eye, 0.001, direction, far));");
+    try expectContains(hlsl, "while (ray.Proceed()) {");
+    try expectContains(hlsl, "((ray.CandidateInstanceID() + ray.CandidateGeometryIndex()) + ray.CandidatePrimitiveIndex())");
+    try expectContains(hlsl, "(ray.CandidateTriangleRayT() < 1.0)");
+    try expectContains(hlsl, "(ray.CandidateTriangleFrontFace() && solid(surface, ray.CandidateTriangleBarycentrics()))");
+    try expectContains(hlsl, "ray.CommitNonOpaqueTriangleHit();");
+    try expectContains(hlsl, "if ((ray.CommittedStatus() == COMMITTED_TRIANGLE_HIT)) {");
+    try expectContains(hlsl, "((ray.CommittedInstanceID() + ray.CommittedGeometryIndex()) + ray.CommittedPrimitiveIndex())");
+    try expectContains(hlsl, "between(surface, ray.CommittedTriangleBarycentrics())");
+    try expectContains(hlsl, "(ray.CommittedTriangleFrontFace() ? ray.CommittedRayT() : 0.0)");
+
+    var shadows = try compileModern(source("ray shadows"), .modern);
+    defer shadows.deinit();
+    const fragment = shadows.output(.hlsl_66).text.fragment;
+    try expectContains(fragment, "world, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 1u,");
+    try expectContains(fragment, "world, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, 0x02u,");
+}
+
+/// `body` in a compute stage that has a raytree, a query and somewhere to write.
+fn withRay(comptime body: []const u8) []const u8 {
+    return "raytree world : 0;\nbuffer float found : 0;\ncompute(8) {\n    ray_query ray;\n    " ++ body ++ "\n}\n";
+}
+const begin = "ray_begin(ray, world, 1u, vec3(0.0), 0.0, vec3(0.0, 1.0, 0.0), 9.0); ";
+
+test "a ray query is begun on every way to where it is read" {
+    const accepted = [_][]const u8{
+        withRay(begin ++ "while (ray_next(ray)) { if (candidate_distance(ray) > 1.0) { ray_accept(ray); } } found[0] = ray_distance(ray);"),
+        withRay("if (global_id.x > 1u) { " ++ begin ++ "} else { " ++ begin ++ "} ray_next(ray); found[0] = ray_distance(ray);"),
+        withRay("for (int i = 0; i < 4; i += 1) { " ++ begin ++ "if (ray_next(ray)) { ray_accept(ray); } found[i] = ray_distance(ray); }"),
+        "raytree world : 0;\nbuffer float found : 0;\nfloat near(bool up) { ray_query ray; if (up) { " ++ begin ++
+            "} else { return 0.0; } ray_next(ray); return ray_distance(ray); }\ncompute(8) { found[0] = near(true); }\n",
+    };
+    for (accepted) |text| {
+        var module = try compileModern(text, .modern);
+        module.deinit();
+    }
+
+    const not_begun = "`ray` is not begun on every way here: `ray_begin(ray, ...)` comes first";
+    try expectRefused(withRay("ray_next(ray); " ++ begin ++ "found[0] = 1.0;"), not_begun);
+    try expectRefused(withRay("if (global_id.x > 1u) { " ++ begin ++ "} found[0] = ray_distance(ray);"), not_begun);
+    try expectRefused(withRay("while (found[0] > 1.0) { " ++ begin ++ "} found[0] = ray_met(ray) ? 1.0 : 0.0;"), not_begun);
+    try expectRefused(withRay("for (int i = 0; i < 4; i += 1) { " ++ begin ++ "} ray_next(ray);"), not_begun);
+}
+
+test "a candidate is there only where `ray_next` gave one" {
+    const nowhere = "is about the candidate a ray is at, which it is inside `while (ray_next(ray)) { ... }`";
+    try expectRefused(withRay(begin ++ "ray_accept(ray);"), "`ray_accept` " ++ nowhere);
+    try expectRefused(withRay(begin ++ "while (ray_next(ray)) { } found[0] = candidate_distance(ray);"), "`candidate_distance` " ++ nowhere);
+    try expectRefused(withRay(begin ++ "while (ray_next(ray)) { ray_next(ray); ray_accept(ray); }"), "`ray_accept` " ++ nowhere);
+    try expectRefused(withRay(begin ++ "while (ray_next(ray)) { " ++ begin ++ "ray_accept(ray); }"), "`ray_accept` " ++ nowhere);
+    try expectRefused(withRay(begin ++ "if (ray_next(ray)) { found[0] = 1.0; } else { ray_accept(ray); }"), "`ray_accept` " ++ nowhere);
+    try expectRefused(withRay(begin ++ "while (ray_next(ray)) { for (int i = 0; i < 2; i += 1) { ray_accept(ray); ray_next(ray); } }"), "this loop starts at a ray's candidate and takes the ray on");
+    const whole = "`ray_next` is the whole condition of a `while` or an `if`, or a statement of its own";
+    try expectRefused(withRay(begin ++ "while (ray_next(ray) && found[0] > 1.0) { }"), whole);
+    try expectRefused(withRay(begin ++ "bool more = ray_next(ray);"), whole);
+    try expectRefused(withRay(begin ++ "bool kept = ray_accept(ray);"), "`ray_accept`");
+}
+
+test "a ray query is a local that goes nowhere, and a raytree is only what a ray is begun in" {
+    const kept = "`ray` is a ray_query, which the `ray_` and `candidate_` functions take as their first argument, and which is not copied, passed or returned";
+    try expectRefused(withRay("ray_query other = ray; " ++ begin), "a ray_query has no first value: it is declared, `ray_query other;`, and begun with `ray_begin`");
+    try expectRefused(withRay("ray_query other; " ++ begin ++ "other = ray;"), kept);
+    try expectRefused(withRay(begin ++ "found[0] = global_id.x > 1u ? ray : ray;"), kept);
+    try expectRefused(withRay(begin ++ "found[0] = abs(ray);"), kept);
+    try expectRefused("raytree world : 0;\nbuffer float found : 0;\nfloat far(float x) { return x; }\ncompute(8) { ray_query ray; " ++ begin ++ "found[0] = far(ray); }", kept);
+    try expectRefused("raytree world : 0;\nfloat far(ray_query ray) { return 1.0; }\ncompute(8) { }", "a ray_query is not passed in: the function that follows the ray declares it");
+    try expectRefused("raytree world : 0;\nfloat far(raytree tree) { return 1.0; }\ncompute(8) { }", "a raytree is not passed in: a function names the one the shader declared");
+    try expectRefused("raytree world : 0;\nray_query far() { ray_query ray; return ray; }\ncompute(8) { }", "a function does not return a ray_query");
+    try expectRefused("ray_query ray;\ncompute(8) { }", "a ray_query is a local: declare it in the stage or the function that follows the ray");
+    try expectRefused("private ray_query ray;\ncompute(8) { }", "a private value is a number, a vector or a matrix, and this is ray_query");
+    try expectRefused("shared ray_query rays[4];\ncompute(8) { }", "shared memory holds numbers, not ray_query");
+    try expectRefused("buffer ray_query rays : 0;\ncompute(8) { }", "a buffer holds numbers, not ray_query");
+    try expectRefused("struct Kept { ray_query ray; }\nbuffer Kept rays : 0;\ncompute(8) { }", "a struct in a buffer holds numbers, not ray_query");
+    try expectRefused("uniform Kept : 0 { raytree tree; }\ncompute(8) { }", "a uniform block holds numbers, not raytree");
+    try expectRefused("const raytree tree = 1.0;\ncompute(8) { }", "a raytree is not a constant");
+    try expectRefused("attribute raytree tree : 0;\nvertex { position = vec4(0.0); }\nfragment { target = vec4(1.0); }", "an attribute cannot be raytree");
+    try expectRefused("varying ray_query ray;\nvertex { position = vec4(0.0); }\nfragment { target = vec4(1.0); }", "a varying is a float or a vector, not ray_query");
+    try expectRefused(withRay("ray_query rays[4];"), "expected");
+    try expectRefused(withRay("raytree tree; " ++ begin), "a local cannot be raytree");
+    try expectRefused(withRay("ray_begin(ray, ray, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0);"), "`ray_begin` follows a ray through a raytree the shader declares, `raytree world : 0;`, and this is not one");
+    try expectRefused(withRay(begin ++ "found[0] = world;"), "`world` is a raytree, and only `ray_begin` takes one, as its second argument");
+    try expectRefused(withRay(begin ++ "found[0] = ray_distance(world);"), "a ray is followed in a local declared for it, `ray_query ray;`, and this is not one");
+    try expectRefused("raytree worlds[];\ncompute(8) { }", "expected `:`");
+}
+
+test "a raytree has one slot, and a ray is begun in it" {
+    try expectRefused("raytree world : 1;\ncompute(8) { }", "a raytree's slot is 0: a shader follows its rays through one");
+    try expectRefused("raytree world : 0;\nraytree other : 0;\ncompute(8) { }", "a second raytree; a shader follows its rays through one");
+    try expectRefused("raytree world : 0;\ncompute(8) { }", "`world` is declared and no ray is begun in it");
+}
+
+test "a stage has as many ray queries as it can keep track of, and no more" {
+    comptime var many: []const u8 = "";
+    inline for (0..32) |i| many = many ++ std.fmt.comptimePrint("ray_query r{d}; ", .{i});
+    var module = try compileModern("raytree world : 0;\ncompute(8) { " ++ many ++
+        "ray_begin(r31, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0); }", .modern);
+    module.deinit();
+    try expectRefused("raytree world : 0;\ncompute(8) { " ++ many ++ "ray_query ray; }", "a stage or a function has at most 32 ray queries");
+}
+
+test "what a ray is begun with is what `ray_begin` takes" {
+    const start = "ray_begin(ray, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0";
+    try expectRefused(withRay(start ++ ", ray_first_hit | 4u);"), "how a ray is followed is said with `ray_first_hit`");
+    try expectRefused(withRay(start ++ ", ray_all_solid | ray_all_candidates);"), "every triangle is solid or every one is a candidate, not both");
+    try expectRefused(withRay(start ++ ", ray_skip_back | ray_skip_front);"), "a ray that skips the back and the front of every triangle meets none");
+    try expectRefused(withRay("ray_begin(ray, world, 1u);"), "takes 7 arguments, or 8 with how the ray is followed, and this passes 3");
+    try expectRefused(withRay("ray_begin(ray, world, 1.0, vec3(0.0), 0.0, vec3(1.0), 9.0);"), "the mask is float, and a uint was wanted");
+    try expectRefused(withRay("ray_begin(ray, world, 1u, 0.0, 0.0, vec3(1.0), 9.0);"), "where the ray starts is float, and a vec3 was wanted");
+    try expectRefused(withRay(begin ++ "ray_met(ray, 1);"), "`ray_met` takes 1 argument, and this passes 2");
+    try expectRefused("raytree RayDesc : 0;\ncompute(8) { }", "`RayDesc` means something to GLSL or to HLSL, so it cannot be a name here");
+}
+
+test "a ray is followed in the compute and the fragment stage, and nowhere else" {
+    const follow = "ray_query ray; " ++ begin ++ "ray_next(ray); ";
+    try expectRefused("raytree world : 0;\nvertex { " ++ follow ++ "position = vec4(0.0); }\nfragment { target = vec4(1.0); }", "`ray_begin` follows a ray, which the compute and the fragment stage can, and the vertex stage cannot");
+    try expectRefused("raytree world : 0;\nfloat far() { " ++ follow ++ "return ray_distance(ray); }\nvertex { position = vec4(far()); }\nfragment { target = vec4(far()); }", "`far` follows a ray, which the compute and the fragment stage can, and the vertex stage, which cannot, calls it");
+    try expectRefused("raytree world : 0;\nmesh(4) triangles(3, 1) { " ++ follow ++
+        "set_mesh_outputs(3u, 1u); position[0] = vec4(0.0); indices[0] = uvec3(0u, 1u, 2u); }\nfragment { target = vec4(1.0); }", "and the mesh stage cannot");
+}
+
+test "a target with no rays says so" {
+    for ([_]shader.target.Id{ .glsl_330, .glsl_es_300, .hlsl_50 }) |id| {
+        const text = try testing.allocator.print("the {t} target cannot say a ray query; hlsl_66, dxil and spirv_vulkan can", .{id});
+        defer testing.allocator.free(text);
+        try expectRefusedBy(source("ray shadows"), .of(&.{id}), text);
+    }
+    try expectRefusedBy(source("rays"), .of(&.{.hlsl_50}), "the hlsl_50 target cannot say a ray query; hlsl_66, dxil and spirv_vulkan can");
+    try expectRefusedBy(source("rays"), .of(&.{.glsl_330}), "the glsl_330 target cannot say a compute stage");
+}
+
+test "without a raytree the words of rays are names like any other" {
+    var module = try compileModern(
+        \\float ray_distance(float candidate_front) { return candidate_front * 2.0; }
+        \\vertex { float raytree = 1.0; float ray_query = raytree; position = vec4(ray_query); }
+        \\fragment { float ray_first_hit = 1.0; float ray_met = ray_distance(ray_first_hit); target = vec4(ray_met); }
+    , .every);
+    defer module.deinit();
+    try testing.expectEqual(op.version_1_0, module.spirv_version);
+    try expectContains(module.hlsl.fragment, "float ray_met = ray_distance(ray_first_hit);");
+}

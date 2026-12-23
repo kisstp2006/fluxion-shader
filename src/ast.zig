@@ -57,6 +57,13 @@ pub const Type = enum {
     /// The table's samplers, `sampler samplers[];`, which a texture of the
     /// table is sampled with: `sample(texture2d(pictures[i], samplers[j]), uv)`.
     sampler,
+    /// The triangles rays are followed through, `raytree world : 0;`: what a
+    /// program builds of its geometry, a top level acceleration structure.
+    raytree,
+    /// A ray being followed, a local of a compute or a fragment stage or of a
+    /// function they call, which only the `ray_` and `candidate_` functions
+    /// take. Only HLSL 6.6, DXIL and SPIR-V say it.
+    ray_query,
 
     pub fn fromName(name: []const u8) ?Type {
         return std.meta.stringToEnum(Type, name);
@@ -90,6 +97,8 @@ pub const Type = enum {
             .image3d => "image3D",
             .image2d_array => "image2DArray",
             .sampler => "sampler",
+            .raytree => "raytree",
+            .ray_query => "ray_query",
         };
     }
 
@@ -120,6 +129,8 @@ pub const Type = enum {
             .image3d => "RWTexture3D",
             .image2d_array => "RWTexture2DArray",
             .sampler => "SamplerState",
+            .raytree => "RaytracingAccelerationStructure",
+            .ray_query => "RayQuery<RAY_FLAG_NONE>",
         };
     }
 
@@ -406,6 +417,22 @@ pub const Builtin = enum {
     wave_xor,
     wave_prefix_sum,
     wave_prefix_product,
+    ray_begin,
+    ray_next,
+    ray_accept,
+    ray_met,
+    ray_distance,
+    ray_instance,
+    ray_geometry,
+    ray_triangle,
+    ray_corners,
+    ray_front,
+    candidate_distance,
+    candidate_instance,
+    candidate_geometry,
+    candidate_triangle,
+    candidate_corners,
+    candidate_front,
 
     pub fn fromName(name: []const u8) ?Builtin {
         return std.meta.stringToEnum(Builtin, name);

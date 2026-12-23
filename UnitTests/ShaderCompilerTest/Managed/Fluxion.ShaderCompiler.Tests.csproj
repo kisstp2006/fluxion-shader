@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../../src/corpus/particles.fxs" LogicalName="particles.fxs" />
+    <EmbeddedResource Include="../../../src/corpus/rays.fxs" LogicalName="rays.fxs" />
     <ProjectReference Include="../../../Code/ShaderCompiler/Managed/Fluxion.ShaderCompiler.csproj" />
   </ItemGroup>
 </Project>

@@ -177,8 +177,20 @@ pub const Op = enum(u16) {
     group_non_uniform_bitwise_and = 359,
     group_non_uniform_bitwise_or = 360,
     group_non_uniform_bitwise_xor = 361,
+    type_ray_query = 4472,
+    ray_query_initialize = 4473,
+    ray_query_confirm_intersection = 4476,
+    ray_query_proceed = 4477,
+    ray_query_get_intersection_type = 4479,
     emit_mesh_tasks = 5294,
     set_mesh_outputs = 5295,
+    type_acceleration_structure = 5341,
+    ray_query_get_intersection_t = 6018,
+    ray_query_get_intersection_instance_custom_index = 6019,
+    ray_query_get_intersection_geometry_index = 6022,
+    ray_query_get_intersection_primitive_index = 6023,
+    ray_query_get_intersection_barycentrics = 6024,
+    ray_query_get_intersection_front_face = 6025,
 };
 
 /// The instructions of the `GLSL.std.450` extended set, by their number in
@@ -246,7 +258,7 @@ pub const Std450 = enum(u32) {
 /// The name the extended set is imported under.
 pub const std450_name = "GLSL.std.450";
 
-pub const Capability = enum(u32) { shader = 1, image_query = 50 };
+pub const Capability = enum(u32) { shader = 1, image_query = 50, ray_query = 4472 };
 pub const AddressingModel = enum(u32) { logical = 0 };
 pub const MemoryModel = enum(u32) { glsl450 = 1 };
 pub const ExecutionModel = enum(u32) { vertex = 0, fragment = 4 };
@@ -332,7 +344,7 @@ pub fn info(op: Op) Info {
         .execution_mode => .{ .operands = &.{ .id, .lit, .lits } },
         .capability => .{ .operands = &.{.lit} },
 
-        .type_void, .type_bool => .{ .has_result = t },
+        .type_void, .type_bool, .type_ray_query, .type_acceleration_structure => .{ .has_result = t },
         .type_int => .{ .has_result = t, .operands = &.{ .lit, .lit } },
         .type_float => .{ .has_result = t, .operands = &.{.lit} },
         .type_vector, .type_matrix => .{ .has_result = t, .operands = &.{ .id, .lit } },
@@ -404,6 +416,15 @@ pub fn info(op: Op) Info {
         .emit_mesh_tasks => .{ .operands = &.{ .id, .id, .id, .ids } },
         .set_mesh_outputs => .{ .operands = &.{ .id, .id } },
 
+        .ray_query_initialize => .{ .operands = &.{ .id, .id, .id, .id, .id, .id, .id, .id } },
+        .ray_query_confirm_intersection => .{ .operands = &.{.id} },
+        .ray_query_proceed => .{ .has_type = t, .has_result = t, .operands = &.{.id} },
+        .ray_query_get_intersection_type, .ray_query_get_intersection_t, .ray_query_get_intersection_instance_custom_index, .ray_query_get_intersection_geometry_index, .ray_query_get_intersection_primitive_index, .ray_query_get_intersection_barycentrics, .ray_query_get_intersection_front_face => .{
+            .has_type = t,
+            .has_result = t,
+            .operands = &.{ .id, .id },
+        },
+
         .convert_f_to_s, .convert_s_to_f, .convert_f_to_u, .convert_u_to_f, .bitcast, .not, .s_negate, .f_negate, .logical_not, .dpdx, .dpdy => .{
             .has_type = t,
             .has_result = t,
@@ -454,7 +475,7 @@ pub fn section(op: Op) Section {
         .execution_mode => .execution_modes,
         .source, .name, .member_name => .debug,
         .decorate, .member_decorate => .annotations,
-        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampler, .type_sampled_image, .type_array, .type_runtime_array, .type_struct, .type_pointer, .type_function, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
+        .type_void, .type_bool, .type_int, .type_float, .type_vector, .type_matrix, .type_image, .type_sampler, .type_sampled_image, .type_array, .type_runtime_array, .type_struct, .type_pointer, .type_function, .type_ray_query, .type_acceleration_structure, .constant_true, .constant_false, .constant, .constant_composite, .undef, .variable => .types,
         else => .functions,
     };
 }
@@ -475,6 +496,9 @@ test "the numbers are the specification's" {
     try std.testing.expectEqual(@as(u16, 54), @backingInt(Op.function));
     try std.testing.expectEqual(@as(u16, 87), @backingInt(Op.image_sample_implicit_lod));
     try std.testing.expectEqual(@as(u16, 252), @backingInt(Op.kill));
+    try std.testing.expectEqual(@as(u16, 4477), @backingInt(Op.ray_query_proceed));
+    try std.testing.expectEqual(@as(u16, 5341), @backingInt(Op.type_acceleration_structure));
+    try std.testing.expectEqual(@as(u16, 6024), @backingInt(Op.ray_query_get_intersection_barycentrics));
     try std.testing.expectEqual(@as(u32, 43), @backingInt(Std450.f_clamp));
     try std.testing.expectEqual(@as(u32, 25), @backingInt(Std450.atan2));
     try std.testing.expectEqual(@as(u32, 34), @backingInt(Decoration.descriptor_set));

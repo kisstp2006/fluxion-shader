@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Rays of a fragment stage, in the functions it calls: a shadow, which stops
+// at the first hit of a world taken as solid, and what covers a point above,
+// each side of a cut-out leaf judged. The vertex stage has no ray, and its
+// SPIR-V asks for none.
+attribute vec3 corner : 0;
+attribute vec3 facing : 1;
+
+varying vec3 at;
+varying vec3 normal;
+
+uniform Sun : 0 {
+    mat4 to_clip;
+    vec3 to_sun;
+    float reach;
+}
+
+raytree world : 0;
+
+const float gap = 0.01;
+
+bool in_shadow(vec3 from, vec3 direction) {
+    ray_query ray;
+    ray_begin(ray, world, 1, from, gap, direction, reach, ray_first_hit | ray_all_solid | ray_skip_back);
+    ray_next(ray);
+    return ray_met(ray);
+}
+
+float cover(vec3 from) {
+    float light = 1.0;
+    for (int i = 0; i < 4; i += 1) {
+        ray_query ray;
+        ray_begin(ray, world, 0x02u, from, gap, vec3(float(i) * 0.1, 1.0, 0.0), reach, ray_all_candidates | ray_skip_front);
+        while (ray_next(ray)) {
+            if (candidate_corners(ray).x > 0.25) { ray_accept(ray); }
+        }
+        if (ray_met(ray)) { light -= 0.25 / (1.0 + ray_distance(ray)); }
+    }
+    return light;
+}
+
+vertex {
+    at = corner;
+    normal = facing;
+    position = to_clip * vec4(corner, 1.0);
+}
+
+fragment {
+    vec3 from = at + normal * gap;
+    float light = 0.0;
+    if (dot(normal, to_sun) > 0.0 && !in_shadow(from, to_sun)) { light = 1.0; }
+    target = vec4(vec3(light * cover(from)), 1.0);
+}

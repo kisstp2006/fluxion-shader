@@ -206,6 +206,13 @@ pub const Image = struct {
     format: ast.ImageFormat,
 };
 
+/// What rays are followed through: a top level acceleration structure.
+pub const Raytree = struct {
+    name: []const u8,
+    /// Nought: there is one.
+    slot: u32,
+};
+
 /// What a mesh stage writes at most, and of what.
 pub const Mesh = struct {
     vertices: u32 = 0,
@@ -245,6 +252,11 @@ blocks: []const Block,
 textures: []const Texture,
 buffers: []const Buffer = &.{},
 images: []const Image = &.{},
+raytrees: []const Raytree = &.{},
+/// Whether it follows rays, which a device has to have for the shader to be
+/// made: Direct3D 12's inline raytracing (tier 1.1), Vulkan's
+/// `VK_KHR_ray_query`.
+uses_rays: bool = false,
 /// The stages the source has, a bit per `target.Stage`.
 stage_bits: u8 = 0,
 /// How many threads a group of each compute, task or mesh stage is, by

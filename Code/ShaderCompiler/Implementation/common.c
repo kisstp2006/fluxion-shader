@@ -82,26 +82,27 @@ const char *const type_name[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "texture2d", "texture2d_shadow", "texture3d", "texture2d_array", "texture_cube",
-    "image2d", "image3d", "image2d_array", "sampler", "a struct", "a buffer",
+    "image2d", "image3d", "image2d_array", "sampler", "raytree", "ray_query", "a struct", "a buffer",
 };
 const char *const type_glsl[T_ALL] = {
     "void", "bool", "int", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "uint",
     "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4",
     "sampler2D", "sampler2DShadow", "sampler3D", "sampler2DArray", "samplerCube",
-    "image2D", "image3D", "image2DArray", "sampler", "a struct", "a buffer",
+    "image2D", "image3D", "image2DArray", "sampler", "raytree", "ray_query", "a struct", "a buffer",
 };
 const char *const type_hlsl[T_ALL] = {
     "void", "bool", "int", "float", "float2", "float3", "float4", "float2x2", "float3x3", "float4x4", "uint",
     "int2", "int3", "int4", "uint2", "uint3", "uint4",
     "Texture2D", "Texture2D", "Texture3D", "Texture2DArray", "TextureCube",
-    "RWTexture2D", "RWTexture3D", "RWTexture2DArray", "SamplerState", "a struct", "a buffer",
+    "RWTexture2D", "RWTexture3D", "RWTexture2DArray", "SamplerState",
+    "RaytracingAccelerationStructure", "RayQuery<RAY_FLAG_NONE>", "a struct", "a buffer",
 };
 
 const char *const stage_name[STAGE_COUNT] = { "vertex", "fragment", "compute", "task", "mesh" };
 
 const char *const uses_name[USES_COUNT] = {
     "a compute stage", "a task stage", "a mesh stage", "a storage buffer", "a writable image", "group-shared memory",
-    "an atomic", "a barrier", "a wave operation", "a bindless table",
+    "an atomic", "a barrier", "a wave operation", "a bindless table", "a ray query",
 };
 
 const Format formats[F_COUNT] = {
@@ -289,6 +290,30 @@ const Builtin builtins[B_COUNT] = {
     NEW("wave_xor", 1, 1, TY_WAVE_BITS, "WaveActiveBitXor"),
     NEW("wave_prefix_sum", 1, 1, TY_WAVE_VALUE, "WavePrefixSum"),
     NEW("wave_prefix_product", 1, 1, TY_WAVE_VALUE, "WavePrefixProduct"),
+    NEW("ray_begin", 7, 8, TY_RAY, 0), /* written by a function of its own */
+    NEW("ray_next", 1, 1, TY_RAY, "{0}.Proceed()"),
+    NEW("ray_accept", 1, 1, TY_RAY, "{0}.CommitNonOpaqueTriangleHit()"),
+    NEW("ray_met", 1, 1, TY_RAY, "({0}.CommittedStatus() == COMMITTED_TRIANGLE_HIT)"),
+    NEW("ray_distance", 1, 1, TY_RAY, "{0}.CommittedRayT()"),
+    NEW("ray_instance", 1, 1, TY_RAY, "{0}.CommittedInstanceID()"),
+    NEW("ray_geometry", 1, 1, TY_RAY, "{0}.CommittedGeometryIndex()"),
+    NEW("ray_triangle", 1, 1, TY_RAY, "{0}.CommittedPrimitiveIndex()"),
+    NEW("ray_corners", 1, 1, TY_RAY, "{0}.CommittedTriangleBarycentrics()"),
+    NEW("ray_front", 1, 1, TY_RAY, "{0}.CommittedTriangleFrontFace()"),
+    NEW("candidate_distance", 1, 1, TY_RAY, "{0}.CandidateTriangleRayT()"),
+    NEW("candidate_instance", 1, 1, TY_RAY, "{0}.CandidateInstanceID()"),
+    NEW("candidate_geometry", 1, 1, TY_RAY, "{0}.CandidateGeometryIndex()"),
+    NEW("candidate_triangle", 1, 1, TY_RAY, "{0}.CandidatePrimitiveIndex()"),
+    NEW("candidate_corners", 1, 1, TY_RAY, "{0}.CandidateTriangleBarycentrics()"),
+    NEW("candidate_front", 1, 1, TY_RAY, "{0}.CandidateTriangleFrontFace()"),
+};
+
+const RayWord ray_words[RAY_WORD_COUNT] = {
+    { "ray_first_hit", "RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH", RAY_FIRST_HIT },
+    { "ray_all_solid", "RAY_FLAG_FORCE_OPAQUE", RAY_ALL_SOLID },
+    { "ray_all_candidates", "RAY_FLAG_FORCE_NON_OPAQUE", RAY_ALL_CANDIDATES },
+    { "ray_skip_back", "RAY_FLAG_CULL_BACK_FACING_TRIANGLES", RAY_SKIP_BACK },
+    { "ray_skip_front", "RAY_FLAG_CULL_FRONT_FACING_TRIANGLES", RAY_SKIP_FRONT },
 };
 
 /* The builtins by the length of their names, then by their bytes, which is
@@ -296,13 +321,15 @@ const Builtin builtins[B_COUNT] = {
 static const uint8_t builtins_by_name[] = {
     B_ABS, B_COS, B_DDX, B_DDY, B_DOT, B_EXP, B_LOG, B_MAX, B_MIN, B_MIX, B_MOD, B_POW, B_SIN, B_TAN, B_ACOS, B_ASIN,
     B_ATAN, B_CEIL, B_EXP2, B_LOG2, B_SIGN, B_SQRT, B_STEP, B_ATAN2, B_CLAMP, B_CROSS, B_FLOOR, B_FRACT, B_LENGTH,
-    B_SAMPLE, B_REFLECT, B_WAVE_OR, B_DISTANCE, B_SATURATE, B_WAVE_ALL, B_WAVE_AND, B_WAVE_ANY, B_WAVE_MAX,
-    B_WAVE_MIN, B_WAVE_SUM, B_WAVE_XOR, B_ATOMIC_OR, B_NORMALIZE, B_TRANSPOSE, B_ATOMIC_ADD, B_ATOMIC_AND,
-    B_ATOMIC_MAX, B_ATOMIC_MIN, B_ATOMIC_XOR, B_IMAGE_SIZE, B_SMOOTHSTEP, B_ALL_BARRIER, B_INVERSESQRT, B_SAMPLE_BIAS,
-    B_TEXEL_FETCH, B_WAVE_BALLOT, B_SAMPLE_LEVEL, B_TEXTURE_SIZE, B_WAVE_PRODUCT, B_BUFFER_LENGTH, B_DISPATCH_MESH,
-    B_GROUP_BARRIER, B_DEVICE_BARRIER, B_SAMPLE_COMPARE, B_WAVE_READ_LANE, B_ATOMIC_EXCHANGE, B_WAVE_COUNT_BITS,
-    B_WAVE_LANE_COUNT, B_WAVE_LANE_INDEX, B_WAVE_PREFIX_SUM, B_WAVE_READ_FIRST, B_SET_MESH_OUTPUTS,
-    B_WAVE_IS_FIRST_LANE, B_WAVE_PREFIX_PRODUCT, B_WAVE_PREFIX_COUNT_BITS, B_ATOMIC_COMPARE_EXCHANGE,
+    B_SAMPLE, B_RAY_MET, B_REFLECT, B_WAVE_OR, B_DISTANCE, B_RAY_NEXT, B_SATURATE, B_WAVE_ALL, B_WAVE_AND, B_WAVE_ANY,
+    B_WAVE_MAX, B_WAVE_MIN, B_WAVE_SUM, B_WAVE_XOR, B_ATOMIC_OR, B_NORMALIZE, B_RAY_BEGIN, B_RAY_FRONT, B_TRANSPOSE,
+    B_ATOMIC_ADD, B_ATOMIC_AND, B_ATOMIC_MAX, B_ATOMIC_MIN, B_ATOMIC_XOR, B_IMAGE_SIZE, B_RAY_ACCEPT, B_SMOOTHSTEP,
+    B_ALL_BARRIER, B_INVERSESQRT, B_RAY_CORNERS, B_SAMPLE_BIAS, B_TEXEL_FETCH, B_WAVE_BALLOT, B_RAY_DISTANCE,
+    B_RAY_GEOMETRY, B_RAY_INSTANCE, B_RAY_TRIANGLE, B_SAMPLE_LEVEL, B_TEXTURE_SIZE, B_WAVE_PRODUCT, B_BUFFER_LENGTH,
+    B_DISPATCH_MESH, B_GROUP_BARRIER, B_DEVICE_BARRIER, B_SAMPLE_COMPARE, B_WAVE_READ_LANE, B_ATOMIC_EXCHANGE,
+    B_CANDIDATE_FRONT, B_WAVE_COUNT_BITS, B_WAVE_LANE_COUNT, B_WAVE_LANE_INDEX, B_WAVE_PREFIX_SUM, B_WAVE_READ_FIRST,
+    B_SET_MESH_OUTPUTS, B_CANDIDATE_CORNERS, B_CANDIDATE_DISTANCE, B_CANDIDATE_GEOMETRY, B_CANDIDATE_INSTANCE,
+    B_CANDIDATE_TRIANGLE, B_WAVE_IS_FIRST_LANE, B_WAVE_PREFIX_PRODUCT, B_WAVE_PREFIX_COUNT_BITS, B_ATOMIC_COMPARE_EXCHANGE,
 };
 _Static_assert(sizeof builtins_by_name == B_COUNT, "every builtin is in builtins_by_name, once");
 

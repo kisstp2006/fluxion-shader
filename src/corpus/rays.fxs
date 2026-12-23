@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A ray a pixel through a raytree: every triangle that is not solid judged by
+// its cut-out, the nearest hit kept, and everything read of both, beside a
+// buffer, an image and a texture, which the raytree shares no place with.
+struct Surface {
+    vec4 colour;
+    vec2 first;
+    vec2 second;
+    vec2 third;
+}
+
+uniform Camera : 0 {
+    mat4 from_clip;
+    vec3 eye;
+    float far;
+}
+
+raytree world : 0;
+readonly buffer Surface surfaces : 0;
+image2d rgba16f lit : 0;
+texture2d leaves : 0;
+
+vec2 between(uint surface, vec2 corners) {
+    float rest = 1.0 - corners.x - corners.y;
+    return surfaces[surface].first * rest + surfaces[surface].second * corners.x + surfaces[surface].third * corners.y;
+}
+
+bool solid(uint surface, vec2 corners) {
+    return sample_level(leaves, between(surface, corners), 0.0).a > 0.5;
+}
+
+compute(8, 8) {
+    ivec2 at = ivec2(global_id.xy);
+    vec2 across = (vec2(at) + vec2(0.5)) / vec2(image_size(lit)) * 2.0 - vec2(1.0);
+    vec4 place = from_clip * vec4(across, 1.0, 1.0);
+    vec3 direction = normalize(place.xyz / place.w - eye);
+
+    ray_query ray;
+    ray_begin(ray, world, 0xFF, eye, 0.001, direction, far);
+    while (ray_next(ray)) {
+        uint surface = candidate_instance(ray) + candidate_geometry(ray) + candidate_triangle(ray);
+        bool near = candidate_distance(ray) < 1.0;
+        if (near || (candidate_front(ray) && solid(surface, candidate_corners(ray)))) {
+            ray_accept(ray);
+        }
+    }
+
+    vec4 colour = vec4(0.0);
+    if (ray_met(ray)) {
+        uint surface = ray_instance(ray) + ray_geometry(ray) + ray_triangle(ray);
+        colour = surfaces[surface].colour * sample_level(leaves, between(surface, ray_corners(ray)), 0.0);
+        colour.a = ray_front(ray) ? ray_distance(ray) : 0.0;
+    }
+    lit[at] = colour;
+}

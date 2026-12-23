@@ -19,9 +19,10 @@ const std = @import("std");
 /// A buffer at slot `n`, readonly or writable, is binding `n` of
 /// `storage_set` (`n` is 0 to 7), and an image at slot `n` binding `8 + n`
 /// of it. The table - `texture2d pictures[];` and `sampler samplers[];` -
-/// is `bindless_set`: its samplers binding 0, its textures binding 1. In
-/// HLSL a buffer is `u<n>`, an image `u<8+n>`, and the table `t0` and `s0`
-/// of space 1; all else is in space 0.
+/// is `bindless_set`: its samplers binding 0, its textures binding 1. A
+/// raytree at slot `n` is binding `12 + n` of `storage_set`. In HLSL a buffer
+/// is `u<n>`, an image `u<8+n>`, the table `t0` and `s0` of space 1, and a
+/// raytree `t<n>` of space 2; all else is in space 0.
 pub const BindingLayout = struct {
     uniform_set: u32 = 0,
     texture_set: u32 = 1,
@@ -54,7 +55,7 @@ pub const Id = enum(u8) {
     hlsl_50 = 2,
     /// Vulkan, as SPIR-V 1.0 - or 1.5 for a shader with a compute, task or
     /// mesh stage, a buffer, an image, shared memory, an atomic, a barrier, a
-    /// wave operation or a table: one module per stage, in
+    /// wave operation, a table or a ray query: one module per stage, in
     /// `Module.output(.spirv_vulkan).words`.
     spirv_vulkan = 3,
     /// Direct3D 12, as HLSL for shader model 6.6: the text DXC compiles.

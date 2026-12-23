@@ -71,8 +71,8 @@
 //! **SPIR-V is Vulkan 1.0's, until a shader wants more.** One module per
 //! stage, SPIR-V 1.0, capability `Shader`, entry point `main`; a compute, task
 //! or mesh stage, a buffer, an image, shared memory, an atomic, a barrier, a
-//! wave operation or a table makes it SPIR-V 1.5, for Vulkan 1.2, and GLSL
-//! refuses it. What `spirv` does with each resource is a pure function of its
+//! wave operation, a table or a ray query makes it SPIR-V 1.5, for Vulkan 1.2,
+//! and GLSL refuses it. What `spirv` does with each resource is a pure function of its
 //! kind and its slot, and is written down in the C core's `spirv.c`.
 //!
 //! **It does not have everything.** No arrays outside a uniform block, shared
@@ -117,6 +117,7 @@ pub const Field = Module.Field;
 pub const Texture = Module.Texture;
 pub const Buffer = Module.Buffer;
 pub const Image = Module.Image;
+pub const Raytree = Module.Raytree;
 pub const Sources = Module.Sources;
 pub const Words = Module.Words;
 pub const Binaries = Module.Binaries;
@@ -274,6 +275,8 @@ pub fn compileWith(
         .ty = @fromBackingInt(@intCast(from.type)),
         .format = @fromBackingInt(@intCast(from.format)),
     };
+    const raytrees = try keep.alloc(Raytree, m.raytree_count);
+    for (raytrees, m.raytrees[0..m.raytree_count]) |*r, from| r.* = .{ .name = string(from.name), .slot = from.slot };
     var groups: [target.stage_count][3]u32 = undefined;
     for (&groups, m.groups) |*g, from| g.* = .{ from.x, from.y, from.z };
 
@@ -293,6 +296,8 @@ pub fn compileWith(
         .textures = textures,
         .buffers = buffers,
         .images = images,
+        .raytrees = raytrees,
+        .uses_rays = m.features & c.FX_SHADER_FEATURE_RAYS != 0,
         .stage_bits = @intCast(m.stages),
         .groups = groups,
         .mesh = .{
