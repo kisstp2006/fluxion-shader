@@ -5,7 +5,7 @@
    complains again. */
 #include "internal.h"
 
-typedef struct Local { Str name; uint8_t ty; uint32_t depth; uint32_t ray; } Local; /* ray: a ray_query's bit in Rays */
+typedef struct Local { Str name; uint8_t ty; uint32_t depth, offset; uint32_t ray; } Local; /* ray: a ray_query's bit in Rays */
 
 /* The ray queries that are begun, and those that are at a candidate, on every
    way to what is being read: a bit each. */
@@ -29,6 +29,7 @@ typedef struct S {
     const Expr *condition;     /* what is the whole condition of a `while` or an `if` */
     Rays rays;
     uint32_t ray_count;        /* the ray queries this stage or function declared */
+    uint32_t rays_used;        /* the bits of those a ray builtin was given */
     uint32_t advanced;         /* the bit of the one the condition being read takes on, or none */
     const Expr *read_texture;  /* the first argument of the builtin being read: where a combined texture may be */
     uint32_t function;         /* the function being read, when `where` says one is */
@@ -129,9 +130,16 @@ static bool is_target_type(Str s) {
     return false;
 }
 
-/* What only a shader with a raytree has: the words of rays, here and in the
-   HLSL written for one. In any other shader they are names like any other. */
-static bool is_ray_word(Str t) {
+/* What only a shader with a raytree has: the words `ray_begin` takes, and
+   those of the HLSL written for a ray. In any other shader they are names like
+   any other. */
+static bool is_ray_begin_word(Str t) {
+    for (int i = 0; i < RAY_WORD_COUNT; i++)
+        if (str_is(t, ray_words[i].name)) return true;
+    return false;
+}
+
+static bool is_hlsl_ray_word(Str t) {
     static const char *const hlsl[] = { "RayDesc", "RayQuery", "RaytracingAccelerationStructure", "COMMITTED_TRIANGLE_HIT" };
     for (unsigned i = 0; i < sizeof hlsl / sizeof hlsl[0]; i++)
         if (str_is(t, hlsl[i])) return true;
@@ -145,7 +153,8 @@ static void check_name(S *s, Str t, uint32_t offset) {
     if (!rays && (ty_ray(ty) || builtin_ray(builtin))) return;
     if (ty >= 0) { R(offset, "`%S` is a type, so nothing may be called that", t); return; }
     if (builtin >= 0) { R(offset, "`%S` is a function this language brings with it", t); return; }
-    if (is_reserved(t) || is_target_type(t) || (rays && is_ray_word(t))) { R(offset, "`%S` means something to GLSL or to HLSL, so it cannot be a name here", t); return; }
+    if (is_reserved(t) || is_target_type(t) || (rays && is_hlsl_ray_word(t))) { R(offset, "`%S` means something to GLSL or to HLSL, so it cannot be a name here", t); return; }
+    if (rays && is_ray_begin_word(t)) { R(offset, "`%S` is what `ray_begin` is told of how a ray is followed, so nothing may be called that", t); return; }
     for (uint32_t i = 0; i + 1 < t.n; i++)
         if (t.p[i] == '_' && t.p[i + 1] == '_') { R(offset, "`%S` has two underscores in a row, which GLSL keeps for itself", t); return; }
     bool gl = t.n >= 3 && memcmp(t.p, "gl_", 3) == 0, fluxion = t.n >= 7;
@@ -838,6 +847,7 @@ static const Local *ray_local(S *s, Expr *e) {
         if (!str_eq(LOCALS[i].name, e->text)) continue;
         if (LOCALS[i].ty != T_RAY_QUERY) break;
         e->bind = BIND_LOCAL, e->ty = T_RAY_QUERY;
+        s->rays_used |= LOCALS[i].ray;
         return &LOCALS[i];
     }
     R(e->offset, "a ray is followed in a local declared for it, `ray_query ray;`, and this is not one");
@@ -892,12 +902,12 @@ static int ray_builtin(S *s, Expr *e, int which) {
     const char *name = f->name;
     enum { VALUES_FROM = 2, VALUES_TO = 7 }; /* the arguments that are values: not the query, the raytree and the words */
     for (uint32_t i = which == B_RAY_BEGIN ? VALUES_FROM : 1; i < e->nargs && i < VALUES_TO; i++) expression(s, e->args[i]);
+    const Local *ray = e->nargs ? ray_local(s, e->args[0]) : 0;
     if (e->nargs < f->min_args || e->nargs > f->max_args) {
         if (which == B_RAY_BEGIN) return R(e->offset, "`ray_begin(ray, world, mask, origin, least, direction, most)` takes 7 arguments, or 8 with how the ray is followed, and this passes %u", e->nargs), T_VOID;
         return R(e->offset, "`%s` takes 1 argument, and this passes %u", name, e->nargs), T_VOID;
     }
     if (!in_group(s, NEED_RAYS, e->offset)) return R(e->offset, "`%s` follows a ray, which the compute and the fragment stage can, and the %s stage cannot", name, stage_name[s->where]), T_VOID;
-    const Local *ray = ray_local(s, e->args[0]);
     if (!ray) return T_VOID;
     if (which == B_RAY_BEGIN) return ray_begin(s, e, ray), T_VOID;
     if (!(s->rays.begun & ray->ray)) return R(e->offset, "`%S` is not begun on every way here: `ray_begin(%S, ...)` comes first", ray->name, ray->name), T_VOID;
@@ -1209,11 +1219,16 @@ static void declare_local(S *s, Str t, int ty, uint32_t offset) {
         else ray = 1u << s->ray_count++;
     }
     Local *l = VEC_PUSH(s->c->scratch, &s->locals, Local);
-    if (l) *l = (Local){ t, (uint8_t)ty, s->depth, ray };
+    if (l) *l = (Local){ t, (uint8_t)ty, s->depth, offset, ray };
 }
 
+/* A ray_query that is never begun is refused: DXC writes no DXIL for a stage
+   that has one and no other. */
 static void pop_scope(S *s) {
-    while (s->locals.n > 0 && LOCALS[s->locals.n - 1].depth >= s->depth) s->locals.n--;
+    while (s->locals.n > 0 && LOCALS[s->locals.n - 1].depth >= s->depth) {
+        const Local *l = &LOCALS[--s->locals.n];
+        if (l->ray & ~s->rays_used) R(l->offset, "`%S` is declared and never begun", l->name);
+    }
     s->depth--;
 }
 
@@ -1407,6 +1422,7 @@ static void enter(S *s, int where, int returns) {
     s->locals.n = 0;
     s->rays = (Rays){ 0 };
     s->ray_count = 0;
+    s->rays_used = 0;
 }
 
 /* --------------------------------------------------------------- the stages */

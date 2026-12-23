@@ -357,6 +357,10 @@ shader works out are not here.
 The names of this section are the language's only in a shader that declares a
 raytree. In any other they are names like the rest.
 
+DXC writes no DXIL for a stage whose every ray is behind a constant that is
+`false`: it takes the rays out, and then says `Flags must match usage`. Leave
+the rays out of the source of a shader that follows none.
+
 ### The functions it brings
 
 `sample`, `sample_level`, `sample_compare`, `abs`, `floor`, `ceil`, `fract`, `sqrt`, `inversesqrt`, `sin`,
@@ -764,7 +768,7 @@ image written a component at a time (Direct3D 11 stores a texel whole, so the
 source does too: read it, change it, write it back), an atomic on anything
 other threads do not see, and two resources on one slot.
 
-Rays bring theirs: a ray read or taken on before every way there has begun it,
+Rays bring theirs: a `ray_query` never begun, a ray read or taken on before every way there has begun it,
 a candidate read or accepted where `ray_next` has not just given one, words of
 `ray_begin` that contradict each other, a raytree no ray is begun in, and a
 ray in a stage other than the compute and the fragment one, whether the stage

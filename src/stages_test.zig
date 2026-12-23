@@ -374,6 +374,8 @@ test "a ray query is begun on every way to where it is read" {
     try expectRefused(withRay("if (global_id.x > 1u) { " ++ begin ++ "} found[0] = ray_distance(ray);"), not_begun);
     try expectRefused(withRay("while (found[0] > 1.0) { " ++ begin ++ "} found[0] = ray_met(ray) ? 1.0 : 0.0;"), not_begun);
     try expectRefused(withRay("for (int i = 0; i < 4; i += 1) { " ++ begin ++ "} ray_next(ray);"), not_begun);
+    try expectRefused(withRay("ray_query other; " ++ begin ++ "found[0] = 1.0;"), "`other` is declared and never begun");
+    try expectRefused("vertex { ray_query ray; position = vec4(0.0); }\nfragment { target = vec4(1.0); }", "`ray` is declared and never begun");
 }
 
 test "a candidate is there only where `ray_next` gave one" {
@@ -425,9 +427,8 @@ test "a raytree has one slot, and a ray is begun in it" {
 
 test "a stage has as many ray queries as it can keep track of, and no more" {
     comptime var many: []const u8 = "";
-    inline for (0..32) |i| many = many ++ std.fmt.comptimePrint("ray_query r{d}; ", .{i});
-    var module = try compileModern("raytree world : 0;\ncompute(8) { " ++ many ++
-        "ray_begin(r31, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0); }", .modern);
+    inline for (0..32) |i| many = many ++ std.fmt.comptimePrint("ray_query r{d}; ray_begin(r{d}, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0); ", .{ i, i });
+    var module = try compileModern("raytree world : 0;\ncompute(8) { " ++ many ++ "}", .modern);
     module.deinit();
     try expectRefused("raytree world : 0;\ncompute(8) { " ++ many ++ "ray_query ray; }", "a stage or a function has at most 32 ray queries");
 }
@@ -442,6 +443,10 @@ test "what a ray is begun with is what `ray_begin` takes" {
     try expectRefused(withRay("ray_begin(ray, world, 1u, 0.0, 0.0, vec3(1.0), 9.0);"), "where the ray starts is float, and a vec3 was wanted");
     try expectRefused(withRay(begin ++ "ray_met(ray, 1);"), "`ray_met` takes 1 argument, and this passes 2");
     try expectRefused("raytree RayDesc : 0;\ncompute(8) { }", "`RayDesc` means something to GLSL or to HLSL, so it cannot be a name here");
+    // A name that is one of the words would be read as the word.
+    const word = " is what `ray_begin` is told of how a ray is followed, so nothing may be called that";
+    try expectRefused(withRay("uint ray_first_hit = 16u; " ++ start ++ ", ray_first_hit);"), "`ray_first_hit`" ++ word);
+    try expectRefused("raytree world : 0;\nconst float ray_all_solid = 1.0;\ncompute(8) { }", "`ray_all_solid`" ++ word);
 }
 
 test "a ray is followed in the compute and the fragment stage, and nowhere else" {

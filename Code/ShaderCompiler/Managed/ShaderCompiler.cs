@@ -65,7 +65,7 @@ public sealed record ShaderOptions
     public ShaderTargets Targets { get; init; } = ShaderTargets.All;
     public uint UniformSet { get; init; } = 0;
     public uint TextureSet { get; init; } = 1;
-    /// <summary>SPIR-V: the set of every buffer, readonly or writable, at binding = slot (0 to 7), and of every image, at 8 + slot.</summary>
+    /// <summary>SPIR-V: the set of every buffer, readonly or writable, at binding = slot (0 to 7), of every image, at 8 + slot, and of the raytree, at 12.</summary>
     public uint StorageSet { get; init; } = 2;
     /// <summary>SPIR-V: the table's set, its samplers at binding 0 and its textures at 1. HLSL's table is t0 and s0 of space 1.</summary>
     public uint BindlessSet { get; init; } = 3;
