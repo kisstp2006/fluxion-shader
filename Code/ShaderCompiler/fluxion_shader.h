@@ -47,7 +47,7 @@
 extern "C" {
 #endif
 
-#define FX_SHADER_ABI_VERSION 3u
+#define FX_SHADER_ABI_VERSION 4u
 
 typedef enum fx_shader_status {
     FX_SHADER_OK = 0,

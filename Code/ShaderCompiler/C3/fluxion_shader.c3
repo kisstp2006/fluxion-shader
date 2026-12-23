@@ -24,7 +24,7 @@ import libc;
 
 // ------------------------------------------------------------------- C ABI
 
-const uint ABI_VERSION = 3;
+const uint ABI_VERSION = 4;
 
 const uint GLSL_330 = 0;
 const uint GLSL_ES_300 = 1;

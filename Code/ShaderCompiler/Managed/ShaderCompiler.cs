@@ -151,7 +151,7 @@ public sealed class CompiledShader
 
 public static unsafe class ShaderCompiler
 {
-    public const uint AbiVersion = 3;
+    public const uint AbiVersion = 4;
     public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58;
 
     public static uint NativeAbiVersion => fx_shader_abi_version();
