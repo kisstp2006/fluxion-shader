@@ -45,7 +45,7 @@ pub const types = blk: {
 /// mesh stage's primitives.
 pub const outputs = [_]Word{
     .{ .name = "position", .detail = "vec4 position", .doc = "What the vertex stage writes: where the vertex is, in clip space." },
-    .{ .name = "target", .detail = "vec4 target", .doc = "What the fragment stage writes: the pixel's colour." },
+    .{ .name = "target", .detail = "vec4 target", .doc = "What the fragment stage writes: the pixel's colour. A pass that draws into more pictures takes `target1` to `target7` too." },
     .{ .name = "frag_depth", .detail = "float frag_depth", .doc = "What the fragment stage may write: its depth, instead of the one it was drawn at, which it holds until then." },
     .{ .name = "frag_coord", .detail = "vec2 frag_coord", .doc = "What the fragment stage reads: where it is on what is drawn into, in pixels, its centre on a half." },
     .{ .name = "front_facing", .detail = "bool front_facing", .doc = "What the fragment stage reads: whether its triangle shows its front." },

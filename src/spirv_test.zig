@@ -238,6 +238,17 @@ test "a second colour is an output at location 1, and only where it is written" 
     try testing.expectEqual(@as(?u32, null), single.idOf("fluxion_target1"));
 }
 
+test "every colour written is an output at its own location, and the one left out is none" {
+    var module = try compileSpirv(corpus.seven_targets, named(spirv_only));
+    defer module.deinit();
+    const fragment: Reader = .{ .words = module.output(.spirv_vulkan).words.fragment };
+    for ([_]u32{ 1, 2, 4, 5, 6, 7 }) |n| {
+        var name: [16]u8 = undefined;
+        try expectDecoration(fragment, try std.fmt.bufPrint(&name, "fluxion_target{d}", .{n}), .location, n);
+    }
+    try testing.expectEqual(@as(?u32, null), fragment.idOf("fluxion_target3"));
+}
+
 test "an integer that crosses stages is flat, and a float is not" {
     var module = try compileSpirv(corpus.flat_varying, named(spirv_only));
     defer module.deinit();

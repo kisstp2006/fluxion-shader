@@ -216,9 +216,17 @@ in it, until compiling the shader takes seconds.
 | uniforms, textures, constants | read | read |
 | `position` | write, and it must | — |
 | `target` | — | write, and it must - unless compiled `depth_only` |
-| `target1` | — | write, if the pass draws a second colour attachment |
+| `target1` to `target7` | — | write, each if the pass draws that colour attachment |
 | `vertex_index`, `instance_index` | read | — |
 | `discard` | — | yes |
+
+**A fragment stage gives up to eight colours**, each at its own number, and may
+leave out any but the first: `Module.colours` has a bit for each it writes. One
+written on some of the stage's ways only is nought on the others in HLSL, and
+whatever was there in GLSL and SPIR-V; one that is read and never written is
+refused. `target2` to `target7` are still names a shader may give to something
+of its own. WebGL 2 and OpenGL ES 3.0 promise four, and every other backend
+draws all eight.
 
 **A shader may give no colour.** Compiled with `Options.depth_only`, its
 fragment stage writes no `target` and none is declared for it - no `out`, no
@@ -502,7 +510,7 @@ takes the source, an `fx_shader_options` (the target bits, the SPIR-V sets,
 names, depth only, where DXC is and where DXIL is kept) and an allocator, and gives a module -
 every target asked for, each stage of each, the reflection, the log and the
 problems as data - that one `fx_shader_free` gives back. `FX_SHADER_ABI_VERSION`
-is 3. Every Zig, C# and C3 call is this one, so they
+is 5. Every Zig, C# and C3 call is this one, so they
 all write the same bytes for the same source.
 
 ```c
@@ -572,7 +580,7 @@ four-aligned, so `words.vertexBytes()` goes straight to
 | `varying t x` | an `Output` in the vertex module and an `Input` in the fragment module, `Location` = its position in the declaration list, from 0 |
 | `position` | an `Output` `vec4`, `BuiltIn Position` |
 | `target` | an `Output` `vec4`, `Location 0` |
-| `target1` | an `Output` `vec4`, `Location 1`, declared only where it is written |
+| `target1` to `target7` | an `Output` `vec4`, `Location 1` to `7`, declared only where it is written |
 | `vertex_index`, `instance_index` | an `Input` `int`, `BuiltIn VertexIndex`, `InstanceIndex` |
 | `discard` | `OpKill` |
 
@@ -701,6 +709,7 @@ module.groups          // each stage's threads a group
 module.mesh            // the most vertices and primitives a mesh stage writes, and what it draws
 module.shared_bytes    // and payload_bytes
 module.spirv_version   // 1.0, or 1.5
+module.colours         // a bit for each colour the fragment stage writes
 module.binding         // the descriptor sets SPIR-V was written with
 
 try module.uniformBlockNames()   // the names in slot order, for PipelineDesc

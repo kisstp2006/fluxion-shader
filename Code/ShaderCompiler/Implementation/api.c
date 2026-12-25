@@ -63,6 +63,7 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
     for (uint32_t i = 0; i < p->nraytrees; i++)
         raytrees[i] = (fx_shader_raytree){ kept(keep, p->raytrees[i].name.p, p->raytrees[i].name.n), p->raytrees[i].slot };
     m->raytrees = raytrees, m->raytree_count = p->nraytrees;
+    m->colours = p->depth_only ? 0 : p->colours;
     if (p->uses & USES(USES_RAYS)) m->features |= FX_SHADER_FEATURE_RAYS;
     for (int stage = 0; stage < STAGE_COUNT; stage++) {
         const Stage *st = &p->stages[stage];

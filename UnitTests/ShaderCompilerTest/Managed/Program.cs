@@ -68,6 +68,7 @@ static unsafe class Program
 
         Compute();
         Rays();
+        Colours();
 
         var tokens = ShaderCompiler.Tokenize(Encoding.UTF8.GetBytes("float x = 1.5;"));
         Check(tokens.Length == 6 && tokens[1] == new ShaderToken(ShaderCompiler.TokenIdentifier, 6, 1) && tokens[5].Kind == ShaderCompiler.TokenEof, "tokens");
@@ -94,6 +95,15 @@ static unsafe class Program
     }
 
     static readonly bool dxc = File.Exists(Path.Combine(AppContext.BaseDirectory, "dxcompiler.dll"));
+
+    static void Colours()
+    {
+        const string source = "vertex { position = vec4(0.0); }\nfragment { target = vec4(0.0); target3 = vec4(3.0); target7 = vec4(7.0); }\n";
+        var given = ShaderCompiler.Compile(source, new ShaderOptions { Targets = ShaderTargets.All | ShaderTargets.Hlsl66 | (dxc ? ShaderTargets.Dxil : ShaderTargets.None) });
+        Check(given.Ok && given.Colours == (1u << 0 | 1u << 3 | 1u << 7), "the colours a fragment stage gives");
+        Check(given[ShaderTarget.GlslEs300].FragmentText!.Contains("layout(location = 7) out vec4 fluxion_target7;"), "glsl es eighth colour");
+        if (dxc) Check(given[ShaderTarget.Dxil].Bytes(ShaderStage.Fragment) is [(byte)'D', (byte)'X', (byte)'B', (byte)'C', ..], "dxil of eight colours");
+    }
 
     static void Rays()
     {

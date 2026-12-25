@@ -47,7 +47,7 @@
 extern "C" {
 #endif
 
-#define FX_SHADER_ABI_VERSION 4u
+#define FX_SHADER_ABI_VERSION 5u
 
 typedef enum fx_shader_status {
     FX_SHADER_OK = 0,
@@ -315,6 +315,7 @@ typedef struct fx_shader_module {
     uint32_t features;                   /* FX_SHADER_FEATURE_* of each it asks for */
     const fx_shader_raytree *raytrees;
     size_t raytree_count;
+    uint32_t colours;                    /* 1u << n: the fragment stage writes colour n, `target`, `target1` to `target7` */
 } fx_shader_module;
 
 FX_SHADER_API uint32_t fx_shader_abi_version(void);

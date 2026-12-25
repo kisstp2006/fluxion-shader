@@ -48,6 +48,7 @@ pub const all = [_]Shader{
     .{ .name = "layered", .source = layered },
     .{ .name = "biased", .source = biased },
     .{ .name = "two targets", .source = two_targets },
+    .{ .name = "seven targets", .source = seven_targets },
 };
 
 /// How many of `all` the golden hashes cover.
@@ -760,6 +761,32 @@ pub const two_targets =
     \\    if (seen.a > 0.5) {
     \\        target1 = vec4(uv, seen.a, 1.0);
     \\    }
+    \\}
+;
+
+/// Every colour a fragment stage can give but one, some of them written on one
+/// path only: each at its own number, and nothing for the one it leaves out.
+pub const seven_targets =
+    \\varying vec2 uv;
+    \\
+    \\vertex {
+    \\    uv = vec2(float(vertex_index), 0.5);
+    \\    position = vec4(uv, 0.0, 1.0);
+    \\}
+    \\
+    \\fragment {
+    \\    target = vec4(uv, 0.0, 1.0);
+    \\    target1 = vec4(1.0);
+    \\    target2.xy = uv;
+    \\    target2.zw = uv.yx;
+    \\    if (uv.x > 0.5) {
+    \\        target4 = vec4(4.0);
+    \\        target5 = target4 * 1.25;
+    \\    } else {
+    \\        target6 = vec4(6.0);
+    \\    }
+    \\    target7 = vec4(7.0);
+    \\    target7 *= 0.5;
     \\}
 ;
 

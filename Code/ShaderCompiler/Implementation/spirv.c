@@ -130,7 +130,7 @@ struct Spirv {
     uint32_t *attribute_vars, *varying_vars, *block_vars, *texture_vars, *function_ids, *private_vars;
     uint8_t *function_state;
     bool *constant_active, *constant_seen;
-    uint32_t position_var, target_var, target1_var, vertex_index_var, instance_index_var, frag_coord_var, front_facing_var, frag_depth_var;
+    uint32_t position_var, target_vars[MOST_COLOURS], vertex_index_var, instance_index_var, frag_coord_var, front_facing_var, frag_depth_var;
     uint32_t *buffer_vars, *buffer_elements, *image_vars, *shared_vars, *raytree_vars;
     uint32_t payload_var, indices_var, cull_var, group_vars[GROUP_INPUTS];
     Vec interface, function_order, vars, code, locals;
@@ -576,13 +576,13 @@ static void declare_interface(X *x) {
         DECORATE(x->position_var, D_BUILT_IN, BI_POSITION);
         if (x->names) name_of(x, x->position_var, S("fluxion_position"));
     } else if (!p->depth_only) {
-        x->target_var = interface_variable(x, SC_OUTPUT, T_VEC4);
-        DECORATE(x->target_var, D_LOCATION, 0);
-        if (x->names) name_of(x, x->target_var, S("fluxion_target"));
-        if (writes_to(&p->stages[WHERE_FRAGMENT].body, BIND_TARGET1)) {
-            x->target1_var = interface_variable(x, SC_OUTPUT, T_VEC4);
-            DECORATE(x->target1_var, D_LOCATION, 1);
-            if (x->names) name_of(x, x->target1_var, S("fluxion_target1"));
+        static const char *const names[MOST_COLOURS] = { "fluxion_target", "fluxion_target1", "fluxion_target2", "fluxion_target3",
+                                                         "fluxion_target4", "fluxion_target5", "fluxion_target6", "fluxion_target7" };
+        for (uint32_t n = 0; n < MOST_COLOURS; n++) {
+            if (!(p->colours & (1u << n))) continue;
+            x->target_vars[n] = interface_variable(x, SC_OUTPUT, T_VEC4);
+            DECORATE(x->target_vars[n], D_LOCATION, n);
+            if (x->names) name_of(x, x->target_vars[n], S(names[n]));
         }
     }
 }
@@ -1066,8 +1066,7 @@ static Value name_value(X *x, const Expr *e) {
     case BIND_VARYING: return load(x, x->varying_vars[e->a], p->varyings[e->a].ty);
     case BIND_PRIVATE: return load(x, private_variable(x, e->a), p->privates[e->a].ty);
     case BIND_POSITION: return load(x, x->position_var, T_VEC4);
-    case BIND_TARGET: return load(x, x->target_var, T_VEC4);
-    case BIND_TARGET1: return load(x, x->target1_var, T_VEC4);
+    case BIND_TARGET: return load(x, x->target_vars[e->a], T_VEC4);
     case BIND_VERTEX_INDEX: return load(x, builtin_input(x, BI_VERTEX_INDEX), T_INT);
     case BIND_INSTANCE_INDEX: return load(x, builtin_input(x, BI_INSTANCE_INDEX), T_INT);
     case BIND_FRAG_DEPTH: return load(x, fragment_builtin(x, BI_FRAG_DEPTH), T_FLOAT);
@@ -1530,8 +1529,7 @@ static bool place(X *x, const Expr *e, Place *out) {
     case BIND_VARYING: out->variable = x->varying_vars[e->a], out->ty = p->varyings[e->a].ty; return true;
     case BIND_PRIVATE: out->variable = private_variable(x, e->a), out->ty = p->privates[e->a].ty; return true;
     case BIND_POSITION: out->variable = x->position_var, out->ty = T_VEC4; return true;
-    case BIND_TARGET: out->variable = x->target_var, out->ty = T_VEC4; return true;
-    case BIND_TARGET1: out->variable = x->target1_var, out->ty = T_VEC4; return true;
+    case BIND_TARGET: out->variable = x->target_vars[e->a], out->ty = T_VEC4; return true;
     case BIND_FRAG_DEPTH: out->variable = fragment_builtin(x, BI_FRAG_DEPTH), out->ty = T_FLOAT; return true;
     default: return unsupported(x, "a write to something that cannot be written"), false;
     }
@@ -1772,7 +1770,8 @@ const uint32_t *emit_spirv(Ctx *c, Spirv **state, const Program *p, int stage, S
     CLEAR(x->private_vars, p->nprivates);
     CLEAR(x->raytree_vars, p->nraytrees);
     CLEAR(x->function_state, p->nfunctions + 2 * p->nconstants);
-    x->position_var = x->target_var = x->target1_var = x->vertex_index_var = x->instance_index_var = 0;
+    CLEAR(x->target_vars, MOST_COLOURS);
+    x->position_var = x->vertex_index_var = x->instance_index_var = 0;
     x->frag_coord_var = x->front_facing_var = x->frag_depth_var = 0;
     x->payload_var = x->indices_var = x->cull_var = 0;
     CLEAR(x->group_vars, GROUP_INPUTS);

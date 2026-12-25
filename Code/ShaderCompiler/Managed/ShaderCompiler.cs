@@ -141,6 +141,9 @@ public sealed class CompiledShader
     public uint PayloadBytes { get; init; }
     /// <summary>0x00010000, or 0x00010500 for a shader with anything newer than a vertex and a fragment stage.</summary>
     public uint SpirvVersion { get; init; }
+    /// <summary>Which colours the fragment stage writes, a bit each: bit 0 for <c>target</c>, bit n for <c>targetn</c>,
+    /// to <c>target7</c>. None for a shader compiled depth only.</summary>
+    public uint Colours { get; init; }
     /// <summary>Every message with its line and a caret under it; empty when there were none.</summary>
     public required string Log { get; init; }
     public required ShaderProblem[] Problems { get; init; }
@@ -151,7 +154,7 @@ public sealed class CompiledShader
 
 public static unsafe class ShaderCompiler
 {
-    public const uint AbiVersion = 4;
+    public const uint AbiVersion = 5;
     public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58;
 
     public static uint NativeAbiVersion => fx_shader_abi_version();
@@ -213,6 +216,7 @@ public static unsafe class ShaderCompiler
                 SharedBytes = m->shared_bytes,
                 PayloadBytes = m->payload_bytes,
                 SpirvVersion = m->spirv_version,
+                Colours = m->colours,
                 Log = Str(m->log),
                 Problems = Map(m->problems, m->problem_count, p => new ShaderProblem(p.offset, p.line, p.column, Str(p.message))),
             };

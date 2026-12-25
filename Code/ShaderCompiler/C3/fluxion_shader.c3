@@ -24,7 +24,7 @@ import libc;
 
 // ------------------------------------------------------------------- C ABI
 
-const uint ABI_VERSION = 4;
+const uint ABI_VERSION = 5;
 
 const uint GLSL_330 = 0;
 const uint GLSL_ES_300 = 1;
@@ -235,6 +235,8 @@ struct Module
 	uint features;
 	Raytree* raytrees;
 	usz raytree_count;
+	<* Bit n: the fragment stage writes colour n, `target`, `target1` to `target7`. *>
+	uint colours;
 }
 
 struct Token

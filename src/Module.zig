@@ -268,6 +268,9 @@ shared_bytes: u32 = 0,
 payload_bytes: u32 = 0,
 /// As the SPIR-V says: 0x00010000, or 0x00010500 for anything newer.
 spirv_version: u32 = 0x00010000,
+/// Which colours the fragment stage writes: bit `n` for `target` (0) and
+/// `target1` to `target7`; none for one compiled depth only.
+colours: u8 = 0,
 /// Worked out on demand by `uniformBlockNames` and `textureNames`, and kept
 /// so that asking twice costs once.
 block_names: ?[]const [:0]const u8 = null,

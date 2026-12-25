@@ -242,12 +242,11 @@ enum {
 enum { A_SET = 0 };
 enum {
     BIND_LOCAL, BIND_ATTRIBUTE, BIND_VARYING, BIND_UNIFORM_FIELD, BIND_TEXTURE, BIND_CONSTANT, BIND_PRIVATE,
-    BIND_POSITION, BIND_TARGET, BIND_VERTEX_INDEX, BIND_INSTANCE_INDEX, BIND_FRAG_DEPTH, BIND_FRAG_COORD,
+    BIND_POSITION, BIND_TARGET /* `a` is which colour */, BIND_VERTEX_INDEX, BIND_INSTANCE_INDEX, BIND_FRAG_DEPTH, BIND_FRAG_COORD,
     BIND_FRONT_FACING,
     BIND_BUFFER, BIND_IMAGE, BIND_SHARED, BIND_PAYLOAD,
     BIND_GLOBAL_ID, BIND_GROUP_ID, BIND_LOCAL_ID, BIND_LOCAL_INDEX, /* a group's thread, in that order */
     BIND_INDICES, BIND_CULL_PRIMITIVE,                              /* a mesh stage's primitives */
-    BIND_TARGET1,                                                   /* the fragment stage's second colour */
     BIND_RAYTREE
 };
 enum { CALL_UNRESOLVED, CALL_BUILTIN, CALL_CONSTRUCT, CALL_USER };
@@ -344,6 +343,7 @@ typedef struct Program {
         nconstants, nfunctions;
     Stage stages[STAGE_COUNT];
     bool depth_only;
+    uint32_t colours;                  /* a bit for each `target` the fragment stage writes, by its number */
     uint32_t uses;                     /* USES() bits */
     uint32_t uses_at[USES_COUNT];      /* where each was first seen */
     uint32_t payload_size, shared_size;
@@ -377,6 +377,9 @@ bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out);
 void check(Ctx *c, Program *p); /* reports; c->count says how it went */
 void reach_functions(Program *p); /* fills p->reach, once; after check */
 bool writes_to(const Body *b, int binding);
+/* What the fragment stage calls its colours: `target`, then `target1` to `target7`. */
+enum { MOST_COLOURS = 8 };
+void put_colour(Buf *b, uint32_t which); /* `fluxion_target`, `fluxion_target1` */
 /* Every expression of a body, its parts after it, to `visit`. */
 typedef void (*Visit)(void *context, const Expr *x);
 void walk_body(Body b, Visit visit, void *context);

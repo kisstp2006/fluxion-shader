@@ -308,6 +308,7 @@ pub fn compileWith(
         .shared_bytes = m.shared_bytes,
         .payload_bytes = m.payload_bytes,
         .spirv_version = m.spirv_version,
+        .colours = @intCast(m.colours),
     };
 }
 

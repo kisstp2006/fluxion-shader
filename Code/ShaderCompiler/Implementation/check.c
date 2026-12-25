@@ -631,6 +631,15 @@ static int stage_name_expr(S *s, Expr *e) {
     return mesh_output(s, e, !indices ? T_BOOL : s->p->stages[WHERE_MESH].topology == TOPOLOGY_LINES ? T_UVEC2 : T_UVEC3);
 }
 
+/* Which colour a name is, `target` or `target1` to `target7`; -1 for none. From
+   `target2` on they are the language's only where nothing declared has the name. */
+static int colour_named(Str t) {
+    const uint32_t word = sizeof "target" - 1;
+    if (t.n < word || memcmp(t.p, "target", word) != 0) return -1;
+    if (t.n == word) return 0;
+    return t.n == word + 1 && t.p[word] > '0' && t.p[word] < '0' + MOST_COLOURS ? t.p[word] - '0' : -1;
+}
+
 static int name_expr(S *s, Expr *e) {
     Str t = e->text;
     Program *p = s->p;
@@ -683,10 +692,11 @@ static int name_expr(S *s, Expr *e) {
         if (s->where != WHERE_VERTEX) return R(e->offset, "`position` belongs to the vertex stage"), T_VOID;
         return e->bind = BIND_POSITION, T_VEC4;
     }
-    if (str_is(t, "target") || str_is(t, "target1")) {
+    int colour = colour_named(t);
+    if (colour >= 0) {
         if (s->where != WHERE_FRAGMENT) return R(e->offset, "`%S` belongs to the fragment stage", t), T_VOID;
         if (p->depth_only) return R(e->offset, "this shader gives no colour - it was compiled depth only - so there is no `%S`", t), T_VOID;
-        return e->bind = t.n == 6 ? BIND_TARGET : BIND_TARGET1, T_VEC4;
+        return e->bind = BIND_TARGET, e->a = (uint32_t)colour, T_VEC4;
     }
     if (str_is(t, "vertex_index") || str_is(t, "instance_index")) {
         if (s->where != WHERE_VERTEX) return R(e->offset, "`%S` belongs to the vertex stage", t), T_VOID;
@@ -705,6 +715,9 @@ static int name_expr(S *s, Expr *e) {
     R(e->offset, "`%S` is not anything this shader declared", t);
     return T_VOID;
 }
+
+/* Which colour a name is, `target`, `target1` to `target7`; -1 for none. From
+   `target2` on they are the language's only where nothing declared has the name. */
 
 /* The array field `base` names, if it names one and no local hides it. */
 static const Field *array_field(S *s, const Expr *base) {
@@ -1249,7 +1262,7 @@ static bool is_assignable(S *s, Expr *target) {
     const Expr *base = base_of(target, true);
     if (base->kind != E_NAME) return R(target->offset, "this is a value, and a value cannot be assigned to"), false;
     switch (base->bind) {
-    case BIND_LOCAL: case BIND_PRIVATE: case BIND_POSITION: case BIND_TARGET: case BIND_TARGET1: case BIND_VARYING: case BIND_FRAG_DEPTH: return true;
+    case BIND_LOCAL: case BIND_PRIVATE: case BIND_POSITION: case BIND_TARGET: case BIND_VARYING: case BIND_FRAG_DEPTH: return true;
     case BIND_IMAGE: case BIND_SHARED: case BIND_INDICES: case BIND_CULL_PRIMITIVE: return true;
     case BIND_BUFFER:
         if (s->p->buffers[base->a].writable) return true;
@@ -1306,7 +1319,10 @@ static bool returns_everywhere(Body b) {
     return false;
 }
 
-bool writes_to(const Body *b, int binding) {
+/* Which of what `binding` names a body writes, a bit each: of the colours, by
+   their numbers; of anything else, whether it does. */
+static uint32_t writes(const Body *b, int binding) {
+    uint32_t found = 0;
     for (uint32_t i = 0; i < b->n; i++) {
         const Stmt *st = &b->items[i];
         switch (st->kind) {
@@ -1314,18 +1330,30 @@ bool writes_to(const Body *b, int binding) {
             /* Through elements too: only a mesh stage's outputs are written an
                element at a time. */
             const Expr *base = base_of(st->assign.target, true);
-            if (base->kind == E_NAME && base->bind == binding) return true;
+            if (base->kind == E_NAME && base->bind == binding) found |= binding == BIND_TARGET ? 1u << base->a : 1u;
             break;
         }
         case S_CONDITIONAL:
-            if (st->has_else && writes_to(&st->other, binding)) return true;
+            if (st->has_else) found |= writes(&st->other, binding);
             /* fall through */
         case S_BLOCK: case S_LOOP: case S_WHILE:
-            if (writes_to(&st->body, binding)) return true;
+            found |= writes(&st->body, binding);
             break;
         }
     }
-    return false;
+    return found;
+}
+
+bool writes_to(const Body *b, int binding) { return writes(b, binding) != 0; }
+
+/* A colour that is read and never written is in no output. */
+typedef struct Colours { S *s; uint32_t written; } Colours;
+
+static void colour_read(void *context, const Expr *x) {
+    Colours *colours = context;
+    if (x->kind != E_NAME || x->bind != BIND_TARGET || (colours->written & (1u << x->a))) return;
+    report(colours->s->c, x->offset, "`%S` is read here, and this stage never writes it", x->text);
+    colours->written |= 1u << x->a; /* said once */
 }
 
 /* A condition, and the ray queries as they are inside what it is of: the one
@@ -1618,7 +1646,10 @@ void check(Ctx *c, Program *p) {
     if (fragment->present) {
         enter(s, WHERE_FRAGMENT, T_VOID);
         body(s, fragment->body);
-        if (!p->depth_only && !writes_to(&fragment->body, BIND_TARGET)) R(fragment->offset, "the fragment stage never writes `target`, so it has no colour to give");
+        p->colours = writes(&fragment->body, BIND_TARGET);
+        if (!p->depth_only && !(p->colours & 1u)) R(fragment->offset, "the fragment stage never writes `target`, so it has no colour to give");
+        Colours colours = { s, p->colours | 1u };
+        walk_body(fragment->body, colour_read, &colours);
     } else if (!computes) R(0, "there is no fragment stage; a shader needs one");
     for (int stage = WHERE_COMPUTE; stage < STAGE_COUNT; stage++)
         if (p->stages[stage].present) group_stage(s, stage);

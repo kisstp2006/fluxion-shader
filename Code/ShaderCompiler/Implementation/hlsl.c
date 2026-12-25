@@ -249,6 +249,19 @@ static void group_main(E *e) {
     put(w, "}\n");
 }
 
+/* A line for each colour after the first: a member that says which it is, or a
+   variable that starts at nought. */
+static void more_colours(E *e, const char *after, bool numbered) {
+    for (uint32_t n = 1; n < MOST_COLOURS; n++) {
+        if (!(e->p->colours & (1u << n))) continue;
+        put(e->w, "    float4 ");
+        put_colour(e->w, n);
+        put(e->w, after);
+        if (numbered) put_u(e->w, n);
+        put(e->w, ";\n");
+    }
+}
+
 void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *w) {
     E state = { p, w, stage, true, 1, model, 0 }, *e = &state;
     for (uint32_t i = 0; i < p->nblocks; i++) {
@@ -350,26 +363,33 @@ void emit_hlsl(const Program *p, int stage, uint32_t model, Buf *w) {
     }
     Body fragment = p->stages[WHERE_FRAGMENT].body;
     bool gives_depth = stage == WHERE_FRAGMENT && writes_to(&fragment, BIND_FRAG_DEPTH);
-    bool gives_second = stage == WHERE_FRAGMENT && !p->depth_only && writes_to(&fragment, BIND_TARGET1);
+    bool gives_more = stage == WHERE_FRAGMENT && !p->depth_only && p->colours > 1; /* colours than the first */
     const char *facing = stage == WHERE_FRAGMENT && in_body(fragment, BIND_FRONT_FACING, 0) ? ", bool fluxion_front_facing : SV_IsFrontFace" : "";
     if (stage == WHERE_VERTEX) {
         put(w, "FluxionVaryings main(FluxionInput fluxion_in) {\n    FluxionVaryings fluxion_out;\n");
         text_body(e, vertex);
         put(w, "    return fluxion_out;\n}\n");
-    } else if (gives_depth || gives_second) {
-        /* The second colour starts at nought, so a path that leaves it alone writes something FXC calls set. */
+    } else if (gives_depth || gives_more) {
+        /* The colours after the first start at nought, so a path that leaves one alone writes something FXC calls set. */
         put(w, "struct FluxionFragmentOutput {\n");
         if (!p->depth_only) put(w, "    float4 fluxion_target : SV_TARGET;\n");
-        if (gives_second) put(w, "    float4 fluxion_target1 : SV_TARGET1;\n");
+        if (gives_more) more_colours(e, " : SV_TARGET", true);
         if (gives_depth) put(w, "    float fluxion_depth : SV_DEPTH;\n");
         PUT(w, "};\n\nFluxionFragmentOutput main(FluxionVaryings fluxion_in", facing, ") {\n");
         if (!p->depth_only) put(w, "    float4 fluxion_target;\n");
-        if (gives_second) put(w, "    float4 fluxion_target1 = float4(0.0, 0.0, 0.0, 0.0);\n");
+        if (gives_more) more_colours(e, " = float4(0.0, 0.0, 0.0, 0.0)", false);
         if (gives_depth) put(w, "    float fluxion_depth = fluxion_in.fluxion_position.z;\n");
         text_body(e, fragment);
         put(w, "    FluxionFragmentOutput fluxion_out;\n");
         if (!p->depth_only) put(w, "    fluxion_out.fluxion_target = fluxion_target;\n");
-        if (gives_second) put(w, "    fluxion_out.fluxion_target1 = fluxion_target1;\n");
+        for (uint32_t n = 1; gives_more && n < MOST_COLOURS; n++) {
+            if (!(p->colours & (1u << n))) continue;
+            put(w, "    fluxion_out.");
+            put_colour(w, n);
+            put(w, " = ");
+            put_colour(w, n);
+            put(w, ";\n");
+        }
         if (gives_depth) put(w, "    fluxion_out.fluxion_depth = fluxion_depth;\n");
         put(w, "    return fluxion_out;\n}\n");
     } else if (p->depth_only) {

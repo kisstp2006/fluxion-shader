@@ -145,6 +145,7 @@ internal static unsafe partial class Native
         internal uint features;
         internal fx_shader_raytree* raytrees;
         internal nuint raytree_count;
+        internal uint colours;
     }
 
     [StructLayout(LayoutKind.Sequential)]

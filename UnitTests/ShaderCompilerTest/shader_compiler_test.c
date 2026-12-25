@@ -136,6 +136,48 @@ static void two_targets(void) {
     fx_shader_free(m);
 }
 
+/* The colours after the second: written at their own numbers in every target, `target3`, which is left out, in none;
+   a name of the program's own where one is declared; and refused where one is read that nothing writes. */
+static void more_targets(void) {
+    static const char more[] =
+        "vertex { position = vec4(0.0); }\n"
+        "fragment { target = vec4(0.0); target2 = vec4(2.0); if (target2.x > 1.0) { target7 = vec4(7.0); } }\n";
+    fx_shader_options options = fx_shader_default_options();
+    options.targets = FX_SHADER_ALL_TARGETS | FX_SHADER_MODERN_TARGETS;
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(more, sizeof more - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    static const int glsls[] = { FX_SHADER_GLSL_330, FX_SHADER_GLSL_ES_300 }, hlsls[] = { FX_SHADER_HLSL_50, FX_SHADER_HLSL_66 };
+    for (int i = 0; i < 2; i++) {
+        const fx_shader_output *glsl = &m->outputs[glsls[i]], *hlsl = &m->outputs[hlsls[i]];
+        FX_CHECK(has(glsl, 1, "layout(location = 0) out vec4 fluxion_target;\nlayout(location = 2) out vec4 fluxion_target2;\nlayout(location = 7) out vec4 fluxion_target7;\n\n"));
+        FX_CHECK(has(hlsl, 1, "    float4 fluxion_target : SV_TARGET;\n    float4 fluxion_target2 : SV_TARGET2;\n    float4 fluxion_target7 : SV_TARGET7;\n};"));
+        FX_CHECK(has(hlsl, 1, "    float4 fluxion_target7 = float4(0.0, 0.0, 0.0, 0.0);\n"));
+        FX_CHECK(has(hlsl, 1, "    fluxion_out.fluxion_target7 = fluxion_target7;\n"));
+        FX_CHECK(!has(glsl, 1, "fluxion_target3") && !has(hlsl, 1, "fluxion_target3"));
+    }
+    FX_CHECK(m->colours == (1u << 0 | 1u << 2 | 1u << 7));
+    fx_shader_free(m);
+
+    static const char own[] = "vertex { position = vec4(0.0); }\nfragment { vec4 target2 = vec4(2.0); target = target2; }\n";
+    FX_CHECK(fx_shader_compile(own, sizeof own - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    FX_CHECK(m->colours == 1u && !has(&m->outputs[FX_SHADER_HLSL_50], 1, "SV_TARGET2"));
+    fx_shader_free(m);
+
+    static const char unwritten[] = "vertex { position = vec4(0.0); }\nfragment { target = target3; }\n";
+    FX_CHECK(fx_shader_compile(unwritten, sizeof unwritten - 1, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "2:21: `target3` is read here, and this stage never writes it") != NULL);
+    fx_shader_free(m);
+
+    static const char beyond[] = "vertex { position = vec4(0.0); }\nfragment { target = vec4(1.0); target8 = vec4(1.0); }\n";
+    FX_CHECK(fx_shader_compile(beyond, sizeof beyond - 1, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "`target8` is not anything this shader declared") != NULL);
+    fx_shader_free(m);
+}
+
 static void mistakes(void) {
     static const char wrong[] = "vertex {\n    position = vec4(nothing);\n}\nfragment { target = vec4(1.0); }\n";
     fx_shader_options options = fx_shader_default_options();
@@ -341,6 +383,7 @@ int main(int argc, char **argv) {
     every_target();
     one_target();
     two_targets();
+    more_targets();
     mistakes();
     tokens();
     refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);

@@ -102,6 +102,7 @@ const newer = [_]NewerGolden{
     .{ .name = "layered", .hlsl_66 = 0x75267cb63be22fe0, .spirv = 0x61902ff032be4c6a },
     .{ .name = "biased", .hlsl_66 = 0x558356611d5038ff, .spirv = 0x80c203a0bff04fa0 },
     .{ .name = "two targets", .hlsl_66 = 0x20409da8aeea9422, .spirv = 0x6a8f705d2654dcf1 },
+    .{ .name = "seven targets", .hlsl_66 = 0xa2e9cc4e3ef51293, .spirv = 0xcafe87dc1a881ba1 },
     .{ .name = "particles", .hlsl_66 = 0x69ce3790417faa7e, .spirv = 0xcd643cf562c2bf82 },
     .{ .name = "histogram", .hlsl_66 = 0x43eb53e98cab0910, .spirv = 0x2c5a83383907dd22 },
     .{ .name = "images", .hlsl_66 = 0x56e0e2631543f36f, .spirv = 0xed16e4c7206985a1 },
