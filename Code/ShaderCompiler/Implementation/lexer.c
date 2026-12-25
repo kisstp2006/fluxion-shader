@@ -99,15 +99,6 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
                 t->kind = K_BAD;
                 while (i < len && (src[i] == '.' || is_alpha_(src[i]) || is_digit(src[i]))) i++;
             }
-        } else if (c == '"') {
-            t->kind = K_TEXT;
-            for (i++; i < len && src[i] != '"' && src[i] != '\n'; i++)
-                if (src[i] == '\\' && i + 1 < len && src[i + 1] != '\n') i++;
-            if (i < len && src[i] == '"') i++;
-            else {
-                if (!mistaken(told, start, FX_SHADER_LEX_UNTERMINATED_TEXT, where, what)) return 0;
-                t->kind = K_BAD;
-            }
         } else {
             char n = i + 1 < len ? src[i + 1] : 0, n2 = i + 2 < len ? src[i + 2] : 0;
             int k, w = 1;
@@ -141,6 +132,16 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
             }
             case '&': k = n == '&' ? (w = 2, K_AND_AND) : n == '=' ? (w = 2, K_AMP_EQUAL) : K_AMP; break;
             case '|': k = n == '|' ? (w = 2, K_OR_OR) : n == '=' ? (w = 2, K_PIPE_EQUAL) : K_PIPE; break;
+            case '"': {
+                uint32_t end = i + 1;
+                for (; end < len && src[end] != '"' && src[end] != '\n'; end++)
+                    if (src[end] == '\\' && end + 1 < len && src[end + 1] != '\n') end++;
+                bool ended = end < len && src[end] == '"';
+                if (!ended && !mistaken(told, start, FX_SHADER_LEX_UNTERMINATED_TEXT, where, what)) return 0;
+                k = ended ? K_TEXT : K_BAD;
+                w = (int)(end + ended - i);
+                break;
+            }
             default:
                 if (!mistaken(told, start, FX_SHADER_LEX_UNEXPECTED_BYTE, where, what)) return 0;
                 k = K_BAD;

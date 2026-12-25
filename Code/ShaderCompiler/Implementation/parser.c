@@ -692,7 +692,8 @@ static bool statement(P *p, Stmt *s) {
 
 /* `vec4 shade(vec2 at) {` in a block: the function before it was never closed. */
 static bool starts_function(P *p) {
-    if (type_ahead(p, 0) < 0 || peek_at(p, 1)->kind != K_IDENTIFIER || peek_at(p, 2)->kind != K_L_PAREN) return false;
+    /* Of the three the parenthesis is the rarest, and the type takes longest to look up. */
+    if (peek_at(p, 2)->kind != K_L_PAREN || peek_at(p, 1)->kind != K_IDENTIFIER || type_ahead(p, 0) < 0) return false;
     uint32_t ahead = 3;
     while (peek_at(p, ahead)->kind != K_R_PAREN && peek_at(p, ahead)->kind != K_EOF) ahead++;
     return peek_at(p, ahead + 1)->kind == K_L_BRACE;
