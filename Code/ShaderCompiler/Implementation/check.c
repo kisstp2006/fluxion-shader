@@ -350,8 +350,58 @@ static void clash(S *s, const uint32_t *slot, size_t stride, uint32_t i, uint32_
         if (*(const uint32_t *)((const char *)slot + stride * j) == mine) { R(offset, "two %s share slot %u", what, mine); return; }
 }
 
+/* ------------------------------------------------------------------- slots */
+
+/* What has a slot, whichever kind it is of; a matrix attribute takes one for
+   each of its columns. */
+enum { MOST_COLUMNS = 4 };
+typedef struct Placed { uint32_t *slot; bool *placed; uint32_t takes; } Placed;
+
+/* The slots the source does not say: for each such thing, in the order they
+   are declared, the least that nothing else of its kind has. */
+static void give_slots(Placed *all, uint32_t n) {
+    uint32_t from[MOST_COLUMNS + 1] = { 0 }; /* by how many it takes: every slot below is known to be in the way */
+    for (uint32_t i = 0; i < n; i++) {
+        if (*all[i].placed) continue;
+        uint32_t slot = from[all[i].takes];
+        for (uint32_t j = 0; j < n; j++) {
+            const Placed *other = &all[j];
+            if (!*other->placed || *other->slot >= slot + all[i].takes || *other->slot + other->takes <= slot) continue;
+            /* Past what is in the way, and then everything is looked at again. */
+            slot = *other->slot + other->takes;
+            j = UINT32_MAX;
+        }
+        *all[i].slot = from[all[i].takes] = slot;
+        *all[i].placed = true;
+    }
+}
+
+static void give_every_slot(S *s) {
+    Program *p = s->p;
+    uint32_t most = p->nblocks;
+    struct { Global *items; uint32_t n; } kinds[] = {
+        { p->attributes, p->nattributes }, { p->textures, p->ntextures }, { p->buffers, p->nbuffers }, { p->images, p->nimages }, { p->raytrees, p->nraytrees },
+    };
+    const unsigned count = sizeof kinds / sizeof kinds[0];
+    for (unsigned k = 0; k < count; k++)
+        if (kinds[k].n > most) most = kinds[k].n;
+    Placed *all = arena_alloc(s->c->scratch, most * sizeof *all + 1);
+    if (!all) return;
+    for (unsigned k = 0; k < count; k++) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < kinds[k].n; i++) {
+            Global *g = &kinds[k].items[i];
+            if (!g->bindless) all[n++] = (Placed){ &g->slot, &g->placed, ty_matrix(g->ty) ? ty_dimension(g->ty) : 1 };
+        }
+        give_slots(all, n);
+    }
+    for (uint32_t i = 0; i < p->nblocks; i++) all[i] = (Placed){ &p->blocks[i].slot, &p->blocks[i].placed, 1 };
+    give_slots(all, p->nblocks);
+}
+
 static void check_declarations(S *s) {
     Program *p = s->p;
+    give_every_slot(s);
     uint32_t total = p->nattributes + p->nvaryings + p->ntextures + p->nconstants + p->nprivates + p->nfunctions + p->nblocks, size = 16;
     total += p->nbuffers + p->nimages + p->nshared + p->npayload + p->nstructs + p->nraytrees;
     for (uint32_t i = 0; i < p->nblocks; i++) total += p->blocks[i].nfields;

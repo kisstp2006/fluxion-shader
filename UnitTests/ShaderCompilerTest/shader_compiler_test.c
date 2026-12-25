@@ -178,6 +178,51 @@ static void more_targets(void) {
     fx_shader_free(m);
 }
 
+/* A slot the source does not say is the least that is free, once every one it does say is known. */
+static void given_slots(void) {
+    static const char drawn[] =
+        "attribute mat4 placement;\nattribute vec2 corner : 1;\nattribute vec2 other;\n"
+        "uniform First { vec4 a; }\nuniform Second : 0 { vec4 b; }\nuniform Third { vec4 c; }\n"
+        "texture2d one;\ntexture2d two : 1;\ntexture2d three;\ntexture2d four : 0;\n"
+        "vertex { position = placement * vec4(corner + other, 0.0, 1.0) + a; }\n"
+        "fragment { target = b + c + sample(one, vec2(0.0)) + sample(two, vec2(0.0)) + sample(three, vec2(0.0)) + sample(four, vec2(0.0)); }\n";
+    fx_shader_options options = fx_shader_default_options();
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(drawn, sizeof drawn - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    /* Four locations in a row for the matrix, past the one at 1; the hole before it for the vec2. */
+    FX_CHECK(m->attributes[0].location == 2 && m->attributes[1].location == 1 && m->attributes[2].location == 0);
+    FX_CHECK(m->blocks[0].slot == 1 && m->blocks[1].slot == 0 && m->blocks[2].slot == 2);
+    FX_CHECK(m->textures[0].slot == 2 && m->textures[1].slot == 1 && m->textures[2].slot == 3 && m->textures[3].slot == 0);
+    FX_CHECK(has(&m->outputs[FX_SHADER_HLSL_50], 1, "Texture2D three : register(t3);"));
+    FX_CHECK(has(&m->outputs[FX_SHADER_GLSL_330], 0, "layout(location = 2) in mat4 placement;"));
+    fx_shader_free(m);
+
+    /* The same slots written out are the same shader. */
+    static const char worked[] = "buffer uint a;\nreadonly buffer uint b : 0;\nimage2d r32ui c;\nimage2d r32ui d;\nraytree world;\n"
+                                 "compute(8) { ray_query r; ray_begin(r, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0); a[0] = b[0]; c[ivec2(0)] = 1u; d[ivec2(0)] = 1u; }\n";
+    static const char written[] = "buffer uint a : 1;\nreadonly buffer uint b : 0;\nimage2d r32ui c : 0;\nimage2d r32ui d : 1;\nraytree world : 0;\n"
+                                  "compute(8) { ray_query r; ray_begin(r, world, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0); a[0] = b[0]; c[ivec2(0)] = 1u; d[ivec2(0)] = 1u; }\n";
+    options.targets = FX_SHADER_MODERN_TARGETS;
+    const fx_shader_module *given = NULL, *said = NULL;
+    FX_CHECK(fx_shader_compile(worked, sizeof worked - 1, &options, &allocator, &given) == FX_SHADER_OK);
+    FX_CHECK(fx_shader_compile(written, sizeof written - 1, &options, &allocator, &said) == FX_SHADER_OK);
+    if (given && said) {
+        FX_CHECK(given->buffers[0].slot == 1 && given->images[1].slot == 1 && given->raytrees[0].slot == 0);
+        const fx_shader_output *left = &given->outputs[FX_SHADER_HLSL_66], *right = &said->outputs[FX_SHADER_HLSL_66];
+        FX_CHECK(left->compute_length == right->compute_length && !memcmp(left->compute, right->compute, left->compute_length));
+    }
+    fx_shader_free(given);
+    fx_shader_free(said);
+
+    static const char many[] = "image2d r32ui a;\nimage2d r32ui b;\nimage2d r32ui c;\nimage2d r32ui d;\nimage2d r32ui e;\n"
+                               "compute(8) { a[ivec2(0)] = 1u; b[ivec2(0)] = 1u; c[ivec2(0)] = 1u; d[ivec2(0)] = 1u; e[ivec2(0)] = 1u; }\n";
+    FX_CHECK(fx_shader_compile(many, sizeof many - 1, &options, &allocator, &m) == FX_SHADER_COMPILE_FAILED);
+    if (!m) return;
+    FX_CHECK(strstr(m->log.ptr, "5:1: an image's slot is 0 to 3") != NULL);
+    fx_shader_free(m);
+}
+
 static void mistakes(void) {
     static const char wrong[] = "vertex {\n    position = vec4(nothing);\n}\nfragment { target = vec4(1.0); }\n";
     fx_shader_options options = fx_shader_default_options();
@@ -384,6 +429,7 @@ int main(int argc, char **argv) {
     one_target();
     two_targets();
     more_targets();
+    given_slots();
     mistakes();
     tokens();
     refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);

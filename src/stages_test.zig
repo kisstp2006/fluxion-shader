@@ -416,7 +416,7 @@ test "a ray query is a local that goes nowhere, and a raytree is only what a ray
     try expectRefused(withRay("ray_begin(ray, ray, 1u, vec3(0.0), 0.0, vec3(1.0), 9.0);"), "`ray_begin` follows a ray through a raytree the shader declares, `raytree world : 0;`, and this is not one");
     try expectRefused(withRay(begin ++ "found[0] = world;"), "`world` is a raytree, and only `ray_begin` takes one, as its second argument");
     try expectRefused(withRay(begin ++ "found[0] = ray_distance(world);"), "a ray is followed in a local declared for it, `ray_query ray;`, and this is not one");
-    try expectRefused("raytree worlds[];\ncompute(8) { }", "expected `:`");
+    try expectRefused("raytree worlds[];\ncompute(8) { }", "`worlds` is bound to a slot of its own: the table holds textures and samplers");
 }
 
 test "a raytree has one slot, and a ray is begun in it" {

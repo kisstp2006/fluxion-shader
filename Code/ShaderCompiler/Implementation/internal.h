@@ -289,6 +289,7 @@ typedef struct Global {
     uint8_t format;       /* an image's F_* */
     bool writable;        /* a buffer that is not `readonly` */
     bool bindless;        /* `name[]`: the table's textures or its samplers */
+    bool placed;          /* the source says its slot; one it does not say is given */
     uint32_t slot, offset;
     uint32_t count;       /* a shared or payload array's elements; 0 for one value */
     uint32_t structure;   /* a buffer's struct, when `ty` is T_STRUCT */
@@ -302,7 +303,7 @@ typedef struct Field {
     float *values;
     uint32_t nvalues;
 } Field;
-typedef struct Block { Str name; uint32_t slot, size, offset; Field *fields; uint32_t nfields; } Block;
+typedef struct Block { Str name; bool placed; uint32_t slot, size, offset; Field *fields; uint32_t nfields; } Block;
 /* A buffer's element, laid out under std430: `size` apart in the buffer. */
 typedef struct Struct { Str name; uint32_t size, align, offset; Field *fields; uint32_t nfields; } Struct;
 typedef struct Constant { Str name; uint8_t ty; Expr *value; uint32_t offset; } Constant;

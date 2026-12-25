@@ -1435,7 +1435,7 @@ test "a field's first value is numbers of its own type" {
 test "what the parser refuses, and what it says" {
     try expectRefused("vertex { position = ; }", "expected a value");
     try expectRefused("vertex { position = vec4(1.0) }", "expected `;`");
-    try expectRefused("attribute vec2 corner;", "expected `:`");
+    try expectRefused("attribute vec2 corner : ;", "expected a number");
     try expectRefused("attribute vec2 corner : 0.5;", "whole number");
     try expectRefused("attribute nonsense corner : 0;", "expected a type");
     try expectRefused("vec4 loose;", "has to be `const`");

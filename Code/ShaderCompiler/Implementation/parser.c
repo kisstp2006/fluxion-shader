@@ -83,6 +83,12 @@ static bool slot_number(P *p, uint32_t *out) {
     return true;
 }
 
+/* `: 3`, or nothing, and the slot is given once every one written is known. */
+static bool slot_after(P *p, uint32_t *slot, bool *placed) {
+    *placed = eat(p, K_COLON);
+    return !*placed || slot_number(p, slot);
+}
+
 static Expr *expression(P *p);
 
 static Expr *node(P *p, uint32_t offset, int kind) {
@@ -407,7 +413,7 @@ static bool block(P *p, Body *out) {
 
 /* `attribute vec2 corner : 0;`, `varying vec2 uv;`, `private vec4 coat;`,
    `texture2d atlas : 0;`: a keyword or a texture type, a type unless it was
-   one, a name, and a slot for the first and the last. An image says what it
+   one, a name, and a slot, which may be left out, for the first and the last. An image says what it
    holds after its type, `image2d rgba16f lit : 0;`. The table's textures and
    samplers have no slot, there being one table: `texture2d pictures[];`,
    `sampler samplers[];`. A raytree has a slot, `raytree world : 0;`. */
@@ -433,12 +439,11 @@ static bool global(P *p, Global *g, int texture_type, bool slot) {
         if (is(p, K_COLON)) return FAIL(peek(p)->offset, "the table has no slot: a shader has one table, of textures and of samplers, and `%S[i]` picks from it", g->name), false;
         return expect(p, K_SEMICOLON) != 0;
     }
+    if ((ty_image(g->ty) || g->ty == T_RAYTREE) && is(p, K_L_BRACKET))
+        return FAIL(peek(p)->offset, "`%S` is bound to a slot of its own: the table holds textures and samplers", g->name), false;
     if (g->ty == T_SAMPLER)
         return FAIL(keyword->offset, "a sampler is the table's, `sampler %S[];`: a texture bound to a slot brings its own", g->name), false;
-    if (slot) {
-        TRY(expect(p, K_COLON));
-        TRY(slot_number(p, &g->slot));
-    }
+    if (slot) TRY(slot_after(p, &g->slot, &g->placed));
     return expect(p, K_SEMICOLON) != 0;
 }
 
@@ -524,8 +529,7 @@ static bool buffer(P *p, Global *g, const Vec *structs) {
     g->name = text_of(p, name);
     if (is(p, K_L_BRACKET))
         return FAIL(peek(p)->offset, "a buffer is bound to a slot of its own, and the table holds textures and samplers: put the elements of many in one buffer"), false;
-    TRY(expect(p, K_COLON));
-    TRY(slot_number(p, &g->slot));
+    TRY(slot_after(p, &g->slot, &g->placed));
     return expect(p, K_SEMICOLON) != 0;
 }
 
@@ -570,13 +574,12 @@ static bool stage_header(P *p, Stage *stage, int which) {
 
 static bool uniform_block(P *p, Block *b) {
     const Token *keyword = advance(p);
+    memset(b, 0, sizeof *b);
     b->offset = keyword->offset;
-    b->size = 0;
     const Token *name = expect(p, K_IDENTIFIER);
     TRY(name);
     b->name = text_of(p, name);
-    TRY(expect(p, K_COLON));
-    TRY(slot_number(p, &b->slot));
+    TRY(slot_after(p, &b->slot, &b->placed));
     TRY(expect(p, K_L_BRACE));
     Vec fields = { 0 };
     while (!is(p, K_R_BRACE)) {
@@ -619,8 +622,8 @@ static bool function(P *p, Function *f) {
         for (;;) {
             Global *g = VEC_PUSH(p->c->scratch, &params, Global);
             TRY(g);
+            memset(g, 0, sizeof *g);
             g->offset = peek(p)->offset;
-            g->slot = 0;
             TRY(type_name_(p, &g->ty));
             const Token *param = expect(p, K_IDENTIFIER);
             TRY(param);

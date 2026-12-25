@@ -109,6 +109,13 @@ lists a `PipelineDesc` wants, in slot order, so the pipeline is described out
 of the shader rather than beside it. The SPIR-V descriptors are a function of
 the same slots, and nothing else.
 
+A slot or a location may also be left out: `texture2d atlas;`, `uniform Frame {
+}`, `attribute vec2 corner;`, `buffer`, `image2d` and `raytree` alike. Every
+one that is written stays what it is, and each of the rest gets, in the order
+they are declared, the least number nothing else of its kind has; a matrix
+attribute gets one for each of its columns, in a row. `Module` tells what they
+are, so a program that asks it need not know which were written.
+
 **What the targets do not agree on is left out.** No struct but a buffer's
 element, no arrays outside a uniform block, shared memory and the payload, no
 matrix literals, no `frag_coord`. Each of those is a
