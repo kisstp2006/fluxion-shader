@@ -10,7 +10,21 @@ static const char *const keywords[] = {
 static bool is_alpha_(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static bool is_hex(char c) { return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 
-uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what) {
+/* A mistake: the end of it for all, or a token the parser goes past, and one
+   thing said. */
+static bool mistaken(Ctx *told, uint32_t start, int kind, uint32_t *where, int *what) {
+    static const char *const messages[] = {
+        "", "this is not part of anything the language has", "this is not a number", "this comment reaches the end of the source",
+        "this text reaches the end of its line: it ends with a `\"`",
+    };
+    *where = start;
+    *what = kind;
+    if (!told) return false;
+    if (told->count < MOST_READING_FAULTS) report(told, start, "%s", messages[kind]);
+    return true;
+}
+
+uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what, Ctx *told) {
     const uint8_t *s = (const uint8_t *)src;
     uint32_t i = 0, n = 0;
     for (;;) {
@@ -24,9 +38,11 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
             if (i + 1 < len && src[i] == '/' && src[i + 1] == '*') {
                 size_t close;
                 if (!fx_text_find_pos(s, len, i + 2, (const uint8_t *)"*/", 2, &close)) {
-                    *where = i;
-                    *what = FX_SHADER_LEX_UNTERMINATED_COMMENT;
-                    return 0;
+                    if (!mistaken(told, i, FX_SHADER_LEX_UNTERMINATED_COMMENT, where, what)) return 0;
+                    if (n < cap) out[n] = (Token){ K_BAD, i, len - i };
+                    n++;
+                    i = len;
+                    break;
                 }
                 i = (uint32_t)close + 2;
                 continue;
@@ -79,9 +95,18 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
             }
             /* `1.2.3` and `1.0abc` are named here rather than three tokens on. */
             if (bad || (i < len && (src[i] == '.' || is_alpha_(src[i])))) {
-                *where = start;
-                *what = FX_SHADER_LEX_MALFORMED_NUMBER;
-                return 0;
+                if (!mistaken(told, start, FX_SHADER_LEX_MALFORMED_NUMBER, where, what)) return 0;
+                t->kind = K_BAD;
+                while (i < len && (src[i] == '.' || is_alpha_(src[i]) || is_digit(src[i]))) i++;
+            }
+        } else if (c == '"') {
+            t->kind = K_TEXT;
+            for (i++; i < len && src[i] != '"' && src[i] != '\n'; i++)
+                if (src[i] == '\\' && i + 1 < len && src[i + 1] != '\n') i++;
+            if (i < len && src[i] == '"') i++;
+            else {
+                if (!mistaken(told, start, FX_SHADER_LEX_UNTERMINATED_TEXT, where, what)) return 0;
+                t->kind = K_BAD;
             }
         } else {
             char n = i + 1 < len ? src[i + 1] : 0, n2 = i + 2 < len ? src[i + 2] : 0;
@@ -117,9 +142,10 @@ uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint3
             case '&': k = n == '&' ? (w = 2, K_AND_AND) : n == '=' ? (w = 2, K_AMP_EQUAL) : K_AMP; break;
             case '|': k = n == '|' ? (w = 2, K_OR_OR) : n == '=' ? (w = 2, K_PIPE_EQUAL) : K_PIPE; break;
             default:
-                *where = start;
-                *what = FX_SHADER_LEX_UNEXPECTED_BYTE;
-                return 0;
+                if (!mistaken(told, start, FX_SHADER_LEX_UNEXPECTED_BYTE, where, what)) return 0;
+                k = K_BAD;
+                /* A letter of another script is several bytes, and a word of it several letters. */
+                while (i + (uint32_t)w < len && (uint8_t)src[i + (uint32_t)w] >= 0x80) w++;
             }
             t->kind = (uint32_t)k;
             i += (uint32_t)w;

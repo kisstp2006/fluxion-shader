@@ -71,6 +71,12 @@ public sealed record ShaderOptions
     public uint BindlessSet { get; init; } = 3;
     public bool DebugNames { get; init; }
     public bool DepthOnly { get; init; }
+    /// <summary>For a program that shows the shader to somebody: every declaration has its Place and the Comment above it,
+    /// and the shader its Functions. Off, those are empty and cost nothing; hints are there either way.</summary>
+    public bool Describe { get; init; }
+    /// <summary>The source is functions for other shaders to take in, and what they need: no stage is asked for, and
+    /// nothing is wrong with what is declared and never used.</summary>
+    public bool Library { get; init; }
     /// <summary>Where dxcompiler.dll and dxil.dll are, for Dxil; null for beside the native library, then wherever Windows looks.</summary>
     public string? DxcDirectory { get; init; }
     /// <summary>Where the DXIL DXC writes is kept between compiles: a fx_shader_cache*, whose fields Fluxion RHI's
@@ -98,16 +104,55 @@ public sealed class ShaderOutput
     public uint[]? FragmentWords => Words(ShaderStage.Fragment);
 }
 
-public sealed record ShaderAttribute(string Name, ShaderType Type, uint Location);
-public sealed record ShaderField(string Name, ShaderType Type, uint Count, uint Offset, float[]? Defaults);
-public sealed record ShaderBlock(string Name, uint Slot, uint Size, ShaderField[] Fields);
+/// <summary>Somewhere in the source: bytes from its start, and the line and the column, in characters, from one. All zero where nothing is said.</summary>
+public readonly record struct ShaderPlace(uint Offset, uint Line, uint Column);
+
+public enum ShaderArgumentKind : uint { Number, Text, Word }
+
+/// <summary>What a hint is told: Text is a text without its quotes, a word, or a number as it is written; Number is 0 for the first two.</summary>
+public sealed record ShaderHintArgument(ShaderArgumentKind Kind, string Text, float Number, ShaderPlace Place);
+
+/// <summary>
+/// <c>[[range(0, 1), name("Roughness")]]</c> before a declaration is two of these. The compiler knows none of them and
+/// changes nothing by them: they are for whoever reads the shader, who says so, at Place, of one it does not know.
+/// </summary>
+public sealed record ShaderHint(string Name, ShaderHintArgument[] Arguments, ShaderPlace Place);
+
+/// <summary>What the source says of something it declares, beside what it is.</summary>
+public sealed record ShaderAbout
+{
+    internal static readonly ShaderAbout Nothing = new();
+
+    /// <summary>In the order they are written.</summary>
+    public ShaderHint[] Hints { get; init; } = [];
+    /// <summary>With <see cref="ShaderOptions.Describe"/>, the comment right above, a line of it to a line, without what marks it as one; else empty.</summary>
+    public string Comment { get; init; } = "";
+    /// <summary>With <see cref="ShaderOptions.Describe"/>, where the declared name is, or a stage's word.</summary>
+    public ShaderPlace Place { get; init; }
+
+    /// <summary>The first hint of that name, or null.</summary>
+    public ShaderHint? Hint(string name) => Array.Find(Hints, hint => hint.Name == name);
+}
+
+/// <summary>Something a shader declares.</summary>
+public abstract record ShaderDeclaration
+{
+    public ShaderAbout About { get; init; } = ShaderAbout.Nothing;
+}
+
+public sealed record ShaderAttribute(string Name, ShaderType Type, uint Location) : ShaderDeclaration;
+public sealed record ShaderField(string Name, ShaderType Type, uint Count, uint Offset, float[]? Defaults) : ShaderDeclaration;
+public sealed record ShaderBlock(string Name, uint Slot, uint Size, ShaderField[] Fields) : ShaderDeclaration;
 /// <summary>A texture at its slot, or the table's textures or samplers (Type Sampler) when Bindless: then Slot is 0.</summary>
-public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type, bool Bindless = false);
+public sealed record ShaderTexture(string Name, uint Slot, ShaderType Type, bool Bindless = false) : ShaderDeclaration;
 /// <summary>A storage buffer at a storage slot (0 to 7), of a type's values or of a struct's when Type is Void; Stride and offsets under std430. Bindless is always false.</summary>
-public sealed record ShaderBuffer(string Name, uint Slot, bool Writable, bool Bindless, ShaderType Type, uint Stride, string StructName, ShaderField[] Fields);
-public sealed record ShaderImage(string Name, uint Slot, ShaderType Type, ShaderImageFormat Format);
+public sealed record ShaderBuffer(string Name, uint Slot, bool Writable, bool Bindless, ShaderType Type, uint Stride, string StructName, ShaderField[] Fields) : ShaderDeclaration;
+public sealed record ShaderImage(string Name, uint Slot, ShaderType Type, ShaderImageFormat Format) : ShaderDeclaration;
 /// <summary>What rays are followed through, at slot 0: a top level acceleration structure.</summary>
-public sealed record ShaderRaytree(string Name, uint Slot);
+public sealed record ShaderRaytree(string Name, uint Slot) : ShaderDeclaration;
+public sealed record ShaderParameter(string Name, ShaderType Type) : ShaderDeclaration;
+/// <summary>A function the source has, whether a stage calls it or not. All of it, from its type to its closing brace, is SourceLength bytes from SourceOffset.</summary>
+public sealed record ShaderFunction(string Name, ShaderType Returns, ShaderParameter[] Parameters, uint SourceOffset, uint SourceLength) : ShaderDeclaration;
 /// <summary>How many threads a group of a compute, task or mesh stage is.</summary>
 public readonly record struct ShaderGroup(uint X, uint Y, uint Z);
 /// <summary>The most a mesh stage writes of each, and what it draws.</summary>
@@ -144,6 +189,10 @@ public sealed class CompiledShader
     /// <summary>Which colours the fragment stage writes, a bit each: bit 0 for <c>target</c>, bit n for <c>targetn</c>,
     /// to <c>target7</c>. None for a shader compiled depth only.</summary>
     public uint Colours { get; init; }
+    /// <summary>What is said of each stage, by ShaderStage number; empty for one the source has not.</summary>
+    public ShaderAbout[] AboutStages { get; init; } = [];
+    /// <summary>With <see cref="ShaderOptions.Describe"/>, every function whose first line could be read, in the order of the source, whether it compiled or not.</summary>
+    public ShaderFunction[] Functions { get; init; } = [];
     /// <summary>Every message with its line and a caret under it; empty when there were none.</summary>
     public required string Log { get; init; }
     public required ShaderProblem[] Problems { get; init; }
@@ -155,7 +204,8 @@ public sealed class CompiledShader
 public static unsafe class ShaderCompiler
 {
     public const uint AbiVersion = 5;
-    public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58;
+    /// <summary>TokenText is <c>"Base colour"</c>, its quotes with it: a hint's argument.</summary>
+    public const uint TokenIdentifier = 41, TokenNumber = 42, TokenEof = 58, TokenText = 59;
 
     public static uint NativeAbiVersion => fx_shader_abi_version();
 
@@ -177,6 +227,8 @@ public static unsafe class ShaderCompiler
             bindless_set = options.BindlessSet,
             debug_names = options.DebugNames ? 1u : 0u,
             depth_only = options.DepthOnly ? 1u : 0u,
+            describe = options.Describe ? 1u : 0u,
+            library = options.Library ? 1u : 0u,
             dxil_cache = (void*)options.DxilCache,
         };
         byte[]? dxcDirectory = options.DxcDirectory == null ? null : Encoding.UTF8.GetBytes(options.DxcDirectory + "\0");
@@ -197,18 +249,25 @@ public static unsafe class ShaderCompiler
             var groups = new ShaderGroup[StageCount];
             for (int stage = 0; stage < StageCount; stage++)
                 groups[stage] = new(m->groups[stage * GroupSize], m->groups[stage * GroupSize + 1], m->groups[stage * GroupSize + 2]);
+            var aboutStages = new ShaderAbout[StageCount];
+            for (int stage = 0; stage < StageCount; stage++)
+                aboutStages[stage] = About((&m->about_stage0)[stage]);
             var stages = (ShaderStages)m->stages;
             return new CompiledShader
             {
                 Status = (ShaderStatus)m->status,
                 Outputs = outputs,
-                Attributes = Map(m->attributes, m->attribute_count, a => new ShaderAttribute(Str(a.name), (ShaderType)a.type, a.location)),
-                Blocks = Map(m->blocks, m->block_count, b => new ShaderBlock(Str(b.name), b.slot, b.size, Fields(b.fields, b.field_count))),
-                Textures = Map(m->textures, m->texture_count, t => new ShaderTexture(Str(t.name), t.slot, (ShaderType)t.type, t.bindless != 0)),
+                Attributes = Map(m->attributes, m->attribute_count, a => new ShaderAttribute(Str(a.name), (ShaderType)a.type, a.location) { About = About(a.about) }),
+                Blocks = Map(m->blocks, m->block_count, b => new ShaderBlock(Str(b.name), b.slot, b.size, Fields(b.fields, b.field_count)) { About = About(b.about) }),
+                Textures = Map(m->textures, m->texture_count, t => new ShaderTexture(Str(t.name), t.slot, (ShaderType)t.type, t.bindless != 0) { About = About(t.about) }),
                 Buffers = Map(m->buffers, m->buffer_count, b => new ShaderBuffer(Str(b.name), b.slot, b.writable != 0, b.bindless != 0,
-                    (ShaderType)b.type, b.stride, Str(b.struct_name), Fields(b.fields, b.field_count))),
-                Images = Map(m->images, m->image_count, i => new ShaderImage(Str(i.name), i.slot, (ShaderType)i.type, (ShaderImageFormat)i.format)),
-                Raytrees = Map(m->raytrees, m->raytree_count, r => new ShaderRaytree(Str(r.name), r.slot)),
+                    (ShaderType)b.type, b.stride, Str(b.struct_name), Fields(b.fields, b.field_count)) { About = About(b.about) }),
+                Images = Map(m->images, m->image_count, i => new ShaderImage(Str(i.name), i.slot, (ShaderType)i.type, (ShaderImageFormat)i.format) { About = About(i.about) }),
+                Raytrees = Map(m->raytrees, m->raytree_count, r => new ShaderRaytree(Str(r.name), r.slot) { About = About(r.about) }),
+                AboutStages = aboutStages,
+                Functions = Map(m->functions, m->function_count, f => new ShaderFunction(Str(f.name), (ShaderType)f.returns,
+                    Map(f.parameters, f.parameter_count, p => new ShaderParameter(Str(p.name), (ShaderType)p.type) { About = About(p.about) }),
+                    f.source_offset, f.source_length) { About = About(f.about) }),
                 Features = (ShaderFeatures)m->features,
                 Stages = stages,
                 Groups = groups,
@@ -240,7 +299,7 @@ public static unsafe class ShaderCompiler
             fixed (fx_shader_token* t = tokens)
                 status = fx_shader_tokenize(s, (nuint)source.Length, t, (nuint)tokens.Length, &count, &error, &at);
             if (status == 1)
-                throw new ShaderException(ShaderStatus.CompileFailed, $"{(error == 1 ? "unexpected byte" : error == 2 ? "malformed number" : "unterminated comment")} at {at}");
+                throw new ShaderException(ShaderStatus.CompileFailed, $"{(error == 1 ? "unexpected byte" : error == 2 ? "malformed number" : error == 3 ? "unterminated comment" : "unterminated text")} at {at}");
             if (status != 0) throw new ShaderException((ShaderStatus)status, "fx_shader_tokenize");
             if (count <= (nuint)tokens.Length) return tokens.AsSpan(0, (int)count).ToArray().Select(t => new ShaderToken(t.kind, t.offset, t.length)).ToArray();
             tokens = new fx_shader_token[(int)count];
@@ -256,15 +315,24 @@ public static unsafe class ShaderCompiler
     static string Str(fx_shader_string s) => s.ptr == null ? "" : Encoding.UTF8.GetString(s.ptr, (int)s.len);
     static string Zstr(byte* z) => z == null ? "" : System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)z) ?? "";
 
+    static ShaderPlace Place(in fx_shader_place place) => new(place.offset, place.line, place.column);
+
+    static ShaderHint[] Hints(in fx_shader_about about) => Map(about.hints, about.hint_count, h => new ShaderHint(Str(h.name),
+        Map(h.arguments, h.argument_count, a => new ShaderHintArgument((ShaderArgumentKind)a.kind, Str(a.text), a.number, Place(a.place))), Place(h.place)));
+
+    static ShaderAbout About(in fx_shader_about about) => about.place.line == 0 && about.hint_count == 0 ? ShaderAbout.Nothing
+        : new ShaderAbout { Hints = Hints(about), Comment = Str(about.comment), Place = Place(about.place) };
+
     static T[] Map<TNative, T>(TNative* items, nuint count, Func<TNative, T> f) where TNative : unmanaged
     {
+        if (count == 0) return [];
         var result = new T[(int)count];
         for (int i = 0; i < result.Length; i++) result[i] = f(items[i]);
         return result;
     }
 
     static ShaderField[] Fields(fx_shader_field* fields, nuint count) => Map(fields, count, f => new ShaderField(Str(f.name), (ShaderType)f.type, f.count, f.offset,
-        f.default_count == 0 ? null : new ReadOnlySpan<float>(f.defaults, (int)f.default_count).ToArray()));
+        f.default_count == 0 ? null : new ReadOnlySpan<float>(f.defaults, (int)f.default_count).ToArray()) { About = About(f.about) });
 
     static ShaderOutput Output(in fx_shader_output output)
     {

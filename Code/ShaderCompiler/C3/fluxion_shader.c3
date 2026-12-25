@@ -52,6 +52,11 @@ const uint LINES = 1;
 const uint TOKEN_IDENTIFIER = 41;
 const uint TOKEN_NUMBER = 42;
 const uint TOKEN_EOF = 58;
+<* A text in quotes, its quotes with it: a hint's argument. *>
+const uint TOKEN_TEXT = 59;
+const uint ARGUMENT_NUMBER = 0;
+const uint ARGUMENT_TEXT = 1;
+const uint ARGUMENT_WORD = 2;
 
 <* TASK is Direct3D's amplification stage. *>
 enum Stage
@@ -91,8 +96,10 @@ struct Cache
 <*
  Which targets to write (bit n for target n; 0 checks only), the SPIR-V
  descriptor sets, names, a depth-only fragment stage, the sets of writable
- resources and of tables, the folder DXC is in (null: beside the library)
- and where DXIL is kept (null: nowhere).
+ resources and of tables, whether the module says where things are, what the
+ comment above them says and which functions there are, whether the source is
+ functions with no stage asked for, the folder DXC is in (null: beside the
+ library) and where DXIL is kept (null: nowhere).
 *>
 struct Options
 {
@@ -103,6 +110,8 @@ struct Options
 	uint depth_only;
 	uint storage_set;
 	uint bindless_set;
+	uint describe;
+	uint library;
 	ZString dxc_directory;
 	Cache* dxil_cache;
 }
@@ -127,11 +136,66 @@ struct Output
 	Writing[STAGE_COUNT] stages;
 }
 
+<* Bytes from the start of the source, and the line and the column, in characters, from one; zero where nothing is said. *>
+struct Place
+{
+	uint offset;
+	uint line;
+	uint column;
+}
+
+<* `kind` is an ARGUMENT_*; `text` is a text without its quotes, a word, or a number as it is written. *>
+struct HintArgument
+{
+	uint kind;
+	float number;
+	CString text;
+	Place place;
+}
+
+<* `[[range(0, 1)]]` before a declaration: for whoever reads the module. The compiler changes nothing by it. *>
+struct Hint
+{
+	CString name;
+	HintArgument* arguments;
+	usz argument_count;
+	Place place;
+}
+
+<* What the source says of a declaration; `comment` and `place` with Options.describe. *>
+struct About
+{
+	Hint* hints;
+	usz hint_count;
+	CString comment;
+	Place place;
+}
+
+struct Parameter
+{
+	CString name;
+	uint type;
+	About about;
+}
+
+<* A function; all of it is `source_length` bytes from `source_offset`. *>
+struct Function
+{
+	CString name;
+	uint returns;
+	Parameter* parameters;
+	usz parameter_count;
+	uint source_offset;
+	uint source_length;
+	About about;
+}
+
 struct Attribute
 {
 	CString name;
 	uint type;
 	uint location;
+	About about;
 }
 
 struct Field
@@ -142,6 +206,7 @@ struct Field
 	uint offset;
 	uint default_count;
 	float* defaults;
+	About about;
 }
 
 struct Block
@@ -151,6 +216,7 @@ struct Block
 	uint size;
 	Field* fields;
 	usz field_count;
+	About about;
 }
 
 <* A texture at its slot, or the table's textures or samplers (type 25) when `bindless`: then `slot` is 0. *>
@@ -160,6 +226,7 @@ struct Texture
 	uint slot;
 	uint type;
 	uint bindless;
+	About about;
 }
 
 <* A storage buffer at a storage slot (0 to 7): of a type's values, or of a struct's when `type` is 0. `bindless` is always 0. *>
@@ -174,6 +241,7 @@ struct Buffer
 	CString struct_name;
 	Field* fields;
 	usz field_count;
+	About about;
 }
 
 struct Image
@@ -182,6 +250,7 @@ struct Image
 	uint slot;
 	uint type;
 	uint format;
+	About about;
 }
 
 <* What rays are followed through, at slot 0: a top level acceleration structure. *>
@@ -189,6 +258,7 @@ struct Raytree
 {
 	CString name;
 	uint slot;
+	About about;
 }
 
 <* How many threads a group of a compute, task or mesh stage is. *>
@@ -237,6 +307,11 @@ struct Module
 	usz raytree_count;
 	<* Bit n: the fragment stage writes colour n, `target`, `target1` to `target7`. *>
 	uint colours;
+	<* By stage; empty for one the source has not. *>
+	About[STAGE_COUNT] about_stages;
+	<* With Options.describe. *>
+	Function* functions;
+	usz function_count;
 }
 
 struct Token
@@ -256,7 +331,7 @@ extern fn ZString fx_shader_type_spelling(uint type, uint language);
 
 // ------------------------------------------------------------------ status
 
-faultdef COMPILE_FAILED, OUT_OF_MEMORY, INVALID_ARGUMENT, UNEXPECTED_BYTE, MALFORMED_NUMBER, UNTERMINATED_COMMENT;
+faultdef COMPILE_FAILED, OUT_OF_MEMORY, INVALID_ARGUMENT, UNEXPECTED_BYTE, MALFORMED_NUMBER, UNTERMINATED_COMMENT, UNTERMINATED_TEXT;
 
 fn fault status_fault(CInt status) @local
 {
@@ -318,6 +393,7 @@ fn Texture[] Module.texture_list(&self) => self.textures[:self.texture_count];
 fn Buffer[] Module.buffer_list(&self) => self.buffers[:self.buffer_count];
 fn Image[] Module.image_list(&self) => self.images[:self.image_count];
 fn Raytree[] Module.raytree_list(&self) => self.raytrees[:self.raytree_count];
+fn Function[] Module.function_list(&self) => self.functions[:self.function_count];
 fn bool Module.uses_rays(&self) => (self.features & FEATURE_RAYS) != 0;
 fn bool Module.has(&self, Stage stage) => (self.stages & 1u << stage.ordinal) != 0;
 fn Group Module.group(&self, Stage stage) => self.groups[stage.ordinal];
@@ -345,6 +421,9 @@ fn char[] Module.bytes(&self, uint target, Stage stage)
 
 fn String CString.str(self) => (String)self.ptr[:self.len];
 fn float[] Field.default_values(&self) => self.defaults[:self.default_count];
+fn Hint[] About.hint_list(&self) => self.hints[:self.hint_count];
+fn HintArgument[] Hint.argument_list(&self) => self.arguments[:self.argument_count];
+fn Parameter[] Function.parameter_list(&self) => self.parameters[:self.parameter_count];
 fn Field[] Block.field_list(&self) => self.fields[:self.field_count];
 fn Field[] Buffer.field_list(&self) => self.fields[:self.field_count];
 
@@ -367,6 +446,7 @@ fn usz? tokenize(String source, Token[] tokens, uint* error_offset = null)
 		{
 			case 1: return UNEXPECTED_BYTE~;
 			case 2: return MALFORMED_NUMBER~;
+			case 4: return UNTERMINATED_TEXT~;
 			default: return UNTERMINATED_COMMENT~;
 		}
 	}

@@ -9,7 +9,7 @@ stage:
 | File | What it is |
 | --- | --- |
 | `lexer.c` | Source text into tokens, over [Fluxion Text](https://github.com/kisstp2006/fluxion-text)'s cursor. |
-| `parser.c` | Tokens into a tree. Recursive descent, one token of lookahead, and it stops at the first thing it cannot read. |
+| `parser.c` | Tokens into a tree. Recursive descent, one token of lookahead. What it cannot read it says and leaves out, a statement, a field or a declaration at a time, and reads on. |
 | `check.c` | What the tree means: every name resolved, every expression typed, every call matched. Reports as many mistakes as it finds, not just the first. |
 | `common.c` | Memory, the types, and the functions the language brings with it, as one table: name, arity, typing, and how each target spells or lowers it. Where a complaint goes, with the line under it and a caret at the column. |
 | `text.c`, `glsl.c` | The tree as GLSL 3.30 core, and as GLSL ES 3.00 for WebGL 2. |
@@ -186,6 +186,44 @@ the crossing taken out, and the stage boundaries made explicit.
 | `const float pi = 3.14159;` | A compile-time constant. |
 | `vec2 scale(vec2 v, float s) { … }` | A function. |
 | `vertex { … }` / `fragment { … }` | The two stages of a draw. One of each, and both are required - unless the shader is a compute one, or draws with a mesh stage: see [compute, task and mesh stages](#compute-task-and-mesh-stages). |
+
+### Hints
+
+What a program that shows a shader wants to know, and a driver does not:
+
+```
+uniform Surface {
+    // How rough it is, 0 to 1.
+    [[range(0, 1), name("Roughness")]] float roughness = 0.5;
+    [[color]] vec4 tint;
+}
+
+[[srgb, default(white)]] texture2d picture;
+
+[[node]] vec4 fade([[name("How far")]] float far) { return vec4(1.0 - far); }
+```
+
+A hint is a name, and what it is told in parentheses, if anything: numbers, texts
+in quotes (`\"`, `\\` and `\n` in them) and words. Several stand between one pair
+of `[[ ]]` or in pairs of their own. They are said of an attribute, a uniform block, a field of one or of a
+buffer's struct, a texture, a buffer, an image, a raytree, a stage, a function
+and a parameter, before it; of anything else, which no module lists, they are
+refused. (`[[unroll]]` before a loop is no hint but the language's own word: see [loops](#loops).)
+
+**The compiler knows none of them.** They are in the module as they are
+written, `Field.about.hints`, each with its place in the source, and no output
+is another for them. Which there are, and that one is misspelt, is for the
+program that reads them to say.
+
+With `Options.describe` a module says two things more of whatever it lists -
+where its name is, and the comment right above it (`//` lines or one `/* */`, with
+no empty line between; an `SPDX-License-Identifier` line is not part of it) -
+and lists every function, `Module.functions`: its name, what it returns, its
+parameters, and which bytes of the source it is. The functions are there of a
+source that does not compile, too. A game leaves `describe` off, and pays nothing for it.
+
+`Options.library` compiles a source that is only functions, for other shaders to
+take in: it asks for no stage, and what is declared and never used is right.
 
 ### Types
 
@@ -514,7 +552,7 @@ targets ran.
 
 `Code/ShaderCompiler/fluxion_shader.h` is the whole API: `fx_shader_compile`
 takes the source, an `fx_shader_options` (the target bits, the SPIR-V sets,
-names, depth only, where DXC is and where DXIL is kept) and an allocator, and gives a module -
+names, depth only, whether to describe, whether it is a library, where DXC is and where DXIL is kept) and an allocator, and gives a module -
 every target asked for, each stage of each, the reflection, the log and the
 problems as data - that one `fx_shader_free` gives back. `FX_SHADER_ABI_VERSION`
 is 5. Every Zig, C# and C3 call is this one, so they
@@ -542,6 +580,13 @@ shared one and copies a module out into records:
 var compiled = ShaderCompiler.Compile(source, new ShaderOptions { Targets = ShaderTargets.SpirvVulkan });
 if (!compiled.Ok) Console.Error.Write(compiled.Log);
 uint[] words = compiled[ShaderTarget.SpirvVulkan].VertexWords!;
+```
+
+```csharp
+var shown = ShaderCompiler.Compile(source, new ShaderOptions { Targets = ShaderTargets.None, Describe = true });
+foreach (ShaderField field in shown.Blocks[0].Fields)
+    if (field.About.Hint("range") is { Arguments: [var least, var most] })
+        Console.WriteLine($"{field.Name}, {least.Number} to {most.Number}: {field.About.Comment}");
 ```
 
 The C3 module is `Code/ShaderCompiler/C3/fluxion_shader.c3`,
@@ -718,6 +763,8 @@ module.shared_bytes    // and payload_bytes
 module.spirv_version   // 1.0, or 1.5
 module.colours         // a bit for each colour the fragment stage writes
 module.binding         // the descriptor sets SPIR-V was written with
+module.about_stages    // what is said of each stage; of all the others, `about`: hints, comment, place
+module.functions       // with `describe`: name, returns, parameters, source_offset and source_length
 
 try module.uniformBlockNames()   // the names in slot order, for PipelineDesc
 try module.textureNames()
@@ -753,6 +800,14 @@ would let the member after an array pack into the end of its last register;
 far apart; the SPIR-V says it with `ArrayStride`.
 
 ## What it refuses
+
+**A mistake does not hide the next.** A statement, a field or a declaration that
+cannot be read is said and left out, and the rest is read and checked: a
+`;` left out at the end of a line costs one message, a `}` left out one more,
+where its `{` is. A name that is declared in what could not be read is not said
+to be unknown, and what only holds of a whole shader - that a stage is missing,
+that a texture is never sampled - is said once all of it reads. After
+sixty-four mistakes in reading the parser gives up.
 
 Beyond the types not adding up, three checks exist because of what happens
 without them:
@@ -804,7 +859,7 @@ editor has most of the time:
 - **`analyze`** gives the colours, every declaration and what is wrong. The
   colours and the declarations come from a scan that takes any bytes: each
   name is coloured by what it names, a block's field, a varying, a parameter,
-  and a declaration's doc is the `//` comment right above it. What is wrong is
+  and a declaration's doc is the `//` comment right above it or its hints. What is wrong is
   the compiler's own messages, as data - `shader.problems` - the same ones
   the log has.
 - **`complete`** offers what the caret can see - the braces' own first, then

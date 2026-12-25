@@ -118,6 +118,10 @@ pub const Texture = Module.Texture;
 pub const Buffer = Module.Buffer;
 pub const Image = Module.Image;
 pub const Raytree = Module.Raytree;
+pub const About = Module.About;
+pub const Hint = Module.Hint;
+pub const Function = Module.Function;
+pub const Parameter = Module.Parameter;
 pub const Sources = Module.Sources;
 pub const Words = Module.Words;
 pub const Binaries = Module.Binaries;
@@ -185,6 +189,8 @@ pub fn compileWith(
         .texture_set = options.binding.texture_set,
         .debug_names = @intFromBool(options.debug_names),
         .depth_only = @intFromBool(options.depth_only),
+        .describe = @intFromBool(options.describe),
+        .library = @intFromBool(options.library),
         .storage_set = options.binding.storage_set,
         .bindless_set = options.binding.bindless_set,
         .dxc_directory = if (options.dxc_directory) |d| d.ptr else null,
@@ -228,6 +234,7 @@ pub fn compileWith(
         .name = string(from.name),
         .ty = @fromBackingInt(@intCast(from.type)),
         .location = from.location,
+        .about = try about(keep, from.about),
     };
     const blocks = try keep.alloc(Block, m.block_count);
     for (blocks, m.blocks[0..m.block_count]) |*b, from| {
@@ -238,8 +245,9 @@ pub fn compileWith(
             .count = field.count,
             .offset = field.offset,
             .default = if (field.defaults) |d| d[0..field.default_count] else null,
+            .about = try about(keep, field.about),
         };
-        b.* = .{ .name = string(from.name), .slot = from.slot, .size = from.size, .fields = fields };
+        b.* = .{ .name = string(from.name), .slot = from.slot, .size = from.size, .fields = fields, .about = try about(keep, from.about) };
     }
     const textures = try keep.alloc(Texture, m.texture_count);
     for (textures, m.textures[0..m.texture_count]) |*t, from| t.* = .{
@@ -250,12 +258,13 @@ pub fn compileWith(
         .layered = from.type == c.FX_SHADER_TEXTURE2D_ARRAY,
         .bindless = from.bindless != 0,
         .sampler = from.type == c.FX_SHADER_SAMPLER,
+        .about = try about(keep, from.about),
     };
     const buffers = try keep.alloc(Buffer, m.buffer_count);
     for (buffers, m.buffers[0..m.buffer_count]) |*b, from| {
         const fields = try keep.alloc(Field, from.field_count);
         if (from.fields) |given| for (fields, given[0..from.field_count]) |*f, field| {
-            f.* = .{ .name = string(field.name), .ty = @fromBackingInt(@intCast(field.type)), .count = field.count, .offset = field.offset };
+            f.* = .{ .name = string(field.name), .ty = @fromBackingInt(@intCast(field.type)), .count = field.count, .offset = field.offset, .about = try about(keep, field.about) };
         };
         b.* = .{
             .name = string(from.name),
@@ -266,6 +275,7 @@ pub fn compileWith(
             .stride = from.stride,
             .struct_name = string(from.struct_name),
             .fields = fields,
+            .about = try about(keep, from.about),
         };
     }
     const images = try keep.alloc(Image, m.image_count);
@@ -274,9 +284,29 @@ pub fn compileWith(
         .slot = from.slot,
         .ty = @fromBackingInt(@intCast(from.type)),
         .format = @fromBackingInt(@intCast(from.format)),
+        .about = try about(keep, from.about),
     };
     const raytrees = try keep.alloc(Raytree, m.raytree_count);
-    for (raytrees, m.raytrees[0..m.raytree_count]) |*r, from| r.* = .{ .name = string(from.name), .slot = from.slot };
+    for (raytrees, m.raytrees[0..m.raytree_count]) |*r, from| r.* = .{ .name = string(from.name), .slot = from.slot, .about = try about(keep, from.about) };
+    const functions = try keep.alloc(Function, m.function_count);
+    if (m.functions) |given| for (functions, given[0..m.function_count]) |*f, from| {
+        const parameters = try keep.alloc(Parameter, from.parameter_count);
+        for (parameters, from.parameters[0..from.parameter_count]) |*p, parameter| p.* = .{
+            .name = string(parameter.name),
+            .ty = @fromBackingInt(@intCast(parameter.type)),
+            .about = try about(keep, parameter.about),
+        };
+        f.* = .{
+            .name = string(from.name),
+            .returns = @fromBackingInt(@intCast(from.returns)),
+            .parameters = parameters,
+            .source_offset = from.source_offset,
+            .source_length = from.source_length,
+            .about = try about(keep, from.about),
+        };
+    };
+    var about_stages: [target.stage_count]About = undefined;
+    for (&about_stages, m.about_stages) |*to, from| to.* = try about(keep, from);
     var groups: [target.stage_count][3]u32 = undefined;
     for (&groups, m.groups) |*g, from| g.* = .{ from.x, from.y, from.z };
 
@@ -309,6 +339,8 @@ pub fn compileWith(
         .payload_bytes = m.payload_bytes,
         .spirv_version = m.spirv_version,
         .colours = @intCast(m.colours),
+        .about_stages = about_stages,
+        .functions = functions,
     };
 }
 
@@ -330,6 +362,20 @@ pub fn problems(gpa: Allocator, arena: Allocator, source: []const u8) Allocator.
         .message = try arena.dupe(u8, string(from.message)),
     };
     return out;
+}
+
+/// What is said of a declaration: the C core's words, in lists of this
+/// module's.
+fn about(keep: Allocator, from: c.fx_shader_about) Allocator.Error!About {
+    const hints = try keep.alloc(Hint, from.hint_count);
+    if (from.hints) |given| for (hints, given[0..from.hint_count]) |*to, hint| {
+        const arguments = try keep.alloc(Hint.Argument, hint.argument_count);
+        if (hint.arguments) |told| for (arguments, told[0..hint.argument_count]) |*argument, one| {
+            argument.* = .{ .kind = @fromBackingInt(one.kind), .number = one.number, .text = string(one.text), .place = one.place };
+        };
+        to.* = .{ .name = string(hint.name), .arguments = arguments, .place = hint.place };
+    };
+    return .{ .hints = hints, .comment = string(from.comment), .place = from.place };
 }
 
 fn string(s: c.fx_shader_string) []const u8 {

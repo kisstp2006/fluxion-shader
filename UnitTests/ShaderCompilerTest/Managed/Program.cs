@@ -69,6 +69,8 @@ static unsafe class Program
         Compute();
         Rays();
         Colours();
+        Described();
+        EveryMistake();
 
         var tokens = ShaderCompiler.Tokenize(Encoding.UTF8.GetBytes("float x = 1.5;"));
         Check(tokens.Length == 6 && tokens[1] == new ShaderToken(ShaderCompiler.TokenIdentifier, 6, 1) && tokens[5].Kind == ShaderCompiler.TokenEof, "tokens");
@@ -95,6 +97,68 @@ static unsafe class Program
     }
 
     static readonly bool dxc = File.Exists(Path.Combine(AppContext.BaseDirectory, "dxcompiler.dll"));
+
+    static void Described()
+    {
+        const string source = """
+            // SPDX-License-Identifier: MIT OR Apache-2.0
+            // Where the vertex is.
+            attribute vec2 corner;
+
+            /* How it is
+             * looked at. */
+            [[group("Camera"), order(-2)]]
+            uniform Frame {
+                // How rough it is, 0 to 1.
+                [[range(0, 1.5), name("Rough \"ness\"")]] [[hidden]]
+                float roughness = 0.5; // not of the next
+                vec4 tint;
+            }
+
+            // The colour under it: é.
+            [[srgb, default(white)]] texture2d picture;
+
+            // Not this one.
+
+            [[node]] vec4 shade([[name("Where")]] vec2 at, float much) { return sample(picture, at) * much; }
+
+            [[draws(true)]]
+            vertex { position = vec4(corner, 0.0, 1.0); }
+            fragment { target = shade(vec2(0.0), roughness) + tint; }
+            """;
+        var quiet = ShaderCompiler.Compile(source);
+        Check(quiet.Ok && quiet.Functions.Length == 0 && quiet.Blocks[0].Fields[0].About is { Comment: "", Place.Line: 0, Hints.Length: 3 }, "hints without describe");
+        Check(quiet.Attributes[0] == new ShaderAttribute("corner", ShaderType.Vec2, 0), "a record without anything said of it equals one made by hand");
+
+        var told = ShaderCompiler.Compile(source, new ShaderOptions { Describe = true });
+        Check(told.Ok, told.Log);
+        Check(told.Attributes[0].About is { Comment: "Where the vertex is.", Place: { Line: 3, Column: 16 } }, "the comment and the place of an attribute");
+        var frame = told.Blocks[0];
+        Check(frame.About.Comment == "How it is\nlooked at." && frame.About.Hint("order")!.Arguments[0] is { Kind: ShaderArgumentKind.Number, Number: -2f, Text: "-2" }, "a block");
+        var roughness = frame.Fields[0].About;
+        Check(roughness.Comment == "How rough it is, 0 to 1." && roughness.Hints.Select(h => h.Name).SequenceEqual(["range", "name", "hidden"]), "a field");
+        Check(roughness.Hint("name")!.Arguments[0] is { Kind: ShaderArgumentKind.Text, Text: "Rough \"ness\"" } && roughness.Hint("range")!.Arguments[1].Number == 1.5f, "what a hint is told");
+        Check(roughness.Hint("range")!.Place is { Line: 10, Column: 7 }, "where a hint is");
+        Check(frame.Fields[1].About.Comment == "", "a comment beside a field is not the next one's");
+        Check(told.Textures[0].About is { Comment: "The colour under it: é." } picture && picture.Hint("default")!.Arguments[0] is { Kind: ShaderArgumentKind.Word, Text: "white" }, "a picture");
+        Check(told.AboutStages[(int)ShaderStage.Vertex] is { Place.Line: 23 } vertex && vertex.Hint("draws")!.Arguments[0].Text == "true", "a stage");
+        Check(told.Functions is [{ Name: "shade", Returns: ShaderType.Vec4, About: { Comment: "", Hints: [{ Name: "node" }] } } shade]
+            && shade.Parameters is [{ Name: "at", Type: ShaderType.Vec2, About.Hints: [{ Name: "name" }] }, { Name: "much", Type: ShaderType.Float, About.Hints: [] }], "a function");
+        string body = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(source), (int)told.Functions[0].SourceOffset, (int)told.Functions[0].SourceLength);
+        Check(body.StartsWith("vec4 shade(") && body.EndsWith("* much; }"), "a function's own text");
+
+        var library = ShaderCompiler.Compile("texture2d picture;\nfloat half_of(float x) { return x * 0.5; }\n", new ShaderOptions { Library = true, Describe = true });
+        Check(library.Ok && library.Functions.Length == 1 && library.Textures.Length == 1 && library.Stages == ShaderStages.None, "a library has no stage");
+        Check(ShaderCompiler.Tokenize("a \"b c\""u8) is [_, { Kind: ShaderCompiler.TokenText, Length: 5 }, _], "a text is one token");
+    }
+
+    static void EveryMistake()
+    {
+        var half = ShaderCompiler.Compile("// Half of it.\nfloat half_of(float x) { return x * 0.5; }\nvec4 broken(vec2) { return vec4(1.0); }\nvertex { position = ; }\n", new ShaderOptions { Describe = true });
+        Check(!half.Ok && half.Problems.Length == 2 && half.Functions is [{ Name: "half_of", About.Comment: "Half of it." }], "the functions of a source that does not compile");
+        var wrong = ShaderCompiler.Compile("vertex {\n    position = vec4(1.0)\n    float a = ;\n    float b = a + missing;\n}\nfragment { target = $; }\n", new ShaderOptions { Describe = true });
+        Check(wrong.Status == ShaderStatus.CompileFailed && wrong.Problems.Select(p => p.Line).Order().SequenceEqual([3u, 3u, 4u, 6u]), "every mistake is said: " + wrong.Log);
+    }
 
     static void Colours()
     {

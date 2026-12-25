@@ -273,7 +273,7 @@ static bool buffer_value(S *s, int ty, uint32_t offset, const char *what) {
    buffers at. */
 static void lay_out_struct(S *s, Struct *st) {
     uint32_t offset = 0, align = 4;
-    if (!st->nfields) R(st->offset, "`%S` has no fields", st->name);
+    if (!st->nfields && !s->c->unread.n) R(st->offset, "`%S` has no fields", st->name);
     for (uint32_t i = 0; i < st->nfields; i++) {
         Field *f = &st->fields[i];
         check_name(s, f->name, f->offset);
@@ -762,12 +762,9 @@ static int name_expr(S *s, Expr *e) {
     }
     found = stage_name_expr(s, e);
     if (found >= 0) return found;
-    R(e->offset, "`%S` is not anything this shader declared", t);
+    if (!in_unread(s->c, t)) R(e->offset, "`%S` is not anything this shader declared", t);
     return T_VOID;
 }
-
-/* Which colour a name is, `target`, `target1` to `target7`; -1 for none. From
-   `target2` on they are the language's only where nothing declared has the name. */
 
 /* The array field `base` names, if it names one and no local hides it. */
 static const Field *array_field(S *s, const Expr *base) {
@@ -860,7 +857,7 @@ static int field_expr(S *s, Expr *e) {
         const Struct *st = &s->p->structs[s->p->buffers[base_name(e->x)->a].structure];
         for (uint32_t i = 0; i < st->nfields; i++)
             if (str_eq(st->fields[i].name, letters)) return e->a = i, st->fields[i].ty;
-        return R(e->offset, "a %S has no field `%S`", st->name, letters), T_VOID;
+        return (in_unread(s->c, letters) ? (void)0 : R(e->offset, "a %S has no field `%S`", st->name, letters)), T_VOID;
     }
     if (!ty_any_vector(base)) return R(e->offset, "a %s has no `%S`; only a vector has parts", G(base), letters), T_VOID;
     if (letters.n > 4) return R(e->offset, "`%S` is more than four components", letters), T_VOID;
@@ -1218,7 +1215,7 @@ static int call_expr(S *s, Expr *e) {
     }
     int b = builtin_find(e->text);
     if (b < 0) {
-        R(e->offset, "nothing here is called `%S`", e->text);
+        if (!in_unread(s->c, e->text)) R(e->offset, "nothing here is called `%S`", e->text);
         for (uint32_t i = 0; i < e->nargs; i++) expression(s, e->args[i]);
         return T_VOID;
     }
@@ -1570,7 +1567,7 @@ static void mesh_rules(S *s, Stage *st) {
 }
 
 /* A compute, task or mesh stage: its group's size, and what it has to do. */
-static void group_stage(S *s, int which) {
+static void group_stage(S *s, int which, bool whole) {
     Program *p = s->p;
     Stage *st = &p->stages[which];
     use(s, which == WHERE_COMPUTE ? USES_COMPUTE : which == WHERE_TASK ? USES_TASK : USES_MESH, st->offset);
@@ -1580,6 +1577,7 @@ static void group_stage(S *s, int which) {
     if (which == WHERE_COMPUTE && st->threads[2] > MAX_COMPUTE_DEPTH) R(st->offset, "a compute stage's group is at most %u threads deep", (unsigned)MAX_COMPUTE_DEPTH);
     enter(s, which, T_VOID);
     body(s, st->body);
+    if (!whole) return;
     if (which == WHERE_MESH) mesh_rules(s, st);
     if (which == WHERE_TASK) {
         uint32_t first = 0;
@@ -1653,6 +1651,9 @@ static void function_needs(S *s) {
 
 void check(Ctx *c, Program *p) {
     S state = { .c = c, .p = p }, *s = &state;
+    /* What was not read may be the stage, the write or the use that seems to
+       be missing. */
+    const bool whole = c->count == 0;
     check_declarations(s);
     uint32_t flags = p->ntextures + p->nblocks + p->nvaryings + p->nbuffers + p->nimages + p->nraytrees + 1;
     bool *used = arena_alloc(c->scratch, flags);
@@ -1683,7 +1684,7 @@ void check(Ctx *c, Program *p) {
         s->function = i;
         for (uint32_t j = 0; j < f->nparams; j++) declare_local(s, f->params[j].name, f->params[j].ty, f->params[j].offset);
         body(s, f->body);
-        if (f->returns != T_VOID && !returns_everywhere(f->body))
+        if (whole && f->returns != T_VOID && !returns_everywhere(f->body))
             R(f->offset, "`%S` returns %s, and this path reaches the end without returning one", f->name, G(f->returns));
     }
     Stage *vertex = &p->stages[WHERE_VERTEX], *fragment = &p->stages[WHERE_FRAGMENT];
@@ -1691,20 +1692,21 @@ void check(Ctx *c, Program *p) {
     if (vertex->present) {
         enter(s, WHERE_VERTEX, T_VOID);
         body(s, vertex->body);
-        if (!writes_to(&vertex->body, BIND_POSITION)) R(vertex->offset, "the vertex stage never writes `position`, so nothing would be drawn");
-    } else if (!computes && !meshes) R(0, "there is no vertex stage; a shader needs one");
+        if (whole && !writes_to(&vertex->body, BIND_POSITION)) R(vertex->offset, "the vertex stage never writes `position`, so nothing would be drawn");
+    } else if (whole && !c->library && !computes && !meshes) R(0, "there is no vertex stage; a shader needs one");
     if (fragment->present) {
         enter(s, WHERE_FRAGMENT, T_VOID);
         body(s, fragment->body);
         p->colours = writes(&fragment->body, BIND_TARGET);
-        if (!p->depth_only && !(p->colours & 1u)) R(fragment->offset, "the fragment stage never writes `target`, so it has no colour to give");
+        if (whole && !p->depth_only && !(p->colours & 1u)) R(fragment->offset, "the fragment stage never writes `target`, so it has no colour to give");
         Colours colours = { s, p->colours | 1u };
-        walk_body(fragment->body, colour_read, &colours);
-    } else if (!computes) R(0, "there is no fragment stage; a shader needs one");
+        if (whole) walk_body(fragment->body, colour_read, &colours);
+    } else if (whole && !c->library && !computes) R(0, "there is no fragment stage; a shader needs one");
     for (int stage = WHERE_COMPUTE; stage < STAGE_COUNT; stage++)
-        if (p->stages[stage].present) group_stage(s, stage);
-    stage_rules(s);
+        if (p->stages[stage].present) group_stage(s, stage, whole);
+    if (whole && !c->library) stage_rules(s);
     function_needs(s);
+    if (!whole || c->library) return;
 
     for (uint32_t i = 0; i < p->ntextures; i++)
         if (!s->used_textures[i]) R(p->textures[i].offset, "`%S` is declared and never sampled; a driver would remove it and binding it would then fail", p->textures[i].name);

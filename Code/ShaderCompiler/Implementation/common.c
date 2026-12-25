@@ -196,7 +196,7 @@ uint32_t buffer_stride(const Program *p, const Global *b) { return b->ty == T_ST
 
 /* ------------------------------------------------------------------ tokens */
 
-const char *const token_describe[K_EOF + 1] = {
+const char *const token_describe[K_COUNT] = {
     "`(`", "`)`", "`{`", "`}`", "`[`", "`]`", "`,`", "`;`", "`:`", "`.`", "`?`", "`+`", "`-`", "`*`", "`/`",
     "`%`", "`+=`", "`-=`", "`*=`", "`/=`", "`=`", "`==`", "`!`", "`!=`", "`<`", "`<=`", "`>`", "`>=`", "`&&`",
     "`||`", "`&`", "`|`", "`^`", "`~`", "`<<`", "`>>`", "`&=`", "`|=`", "`^=`", "`<<=`", "`>>=`",
@@ -204,6 +204,7 @@ const char *const token_describe[K_EOF + 1] = {
     "`attribute`", "`varying`", "`uniform`", "`const`", "`private`", "`vertex`", "`fragment`", "`if`", "`else`",
     "`for`", "`while`", "`return`", "`discard`", "`true`", "`false`",
     "the end of the source",
+    "a text in quotes", "something the language has not",
 };
 
 /* --------------------------------------------------------------- builtins */
@@ -364,6 +365,26 @@ static void vformat(Buf *b, const char *fmt, va_list ap) {
         default: put_c(b, *f); break;
         }
     }
+}
+
+fx_shader_place place_of(Ctx *c, uint32_t offset) {
+    fx_shader_place at = c->at;
+    if (at.offset > offset || !at.line) at = (fx_shader_place){ 0, 1, 1 };
+    for (; at.offset < offset; at.offset++) {
+        uint8_t byte = (uint8_t)c->src[at.offset];
+        if (byte == '\n') at.line++, at.column = 1;
+        else if ((byte & 0xC0) != 0x80) at.column++; /* a character's first byte: the rest of it are 10xxxxxx */
+    }
+    return c->at = at;
+}
+
+fx_shader_string kept(Arena *keep, const char *p, size_t n) {
+    char *q = arena_alloc(keep, n + 1);
+    if (q) {
+        if (n) memcpy(q, p, n);
+        q[n] = 0;
+    }
+    return (fx_shader_string){ q, n };
 }
 
 void report(Ctx *c, uint32_t offset, const char *fmt, ...) {

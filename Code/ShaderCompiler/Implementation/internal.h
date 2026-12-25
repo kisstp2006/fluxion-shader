@@ -163,9 +163,12 @@ enum {
     K_IDENTIFIER, K_NUMBER,
     K_ATTRIBUTE, K_VARYING, K_UNIFORM, K_CONST, K_PRIVATE, K_VERTEX, K_FRAGMENT, K_IF, K_ELSE, K_FOR,
     K_WHILE, K_RETURN, K_DISCARD, K_TRUE, K_FALSE,
-    K_EOF
+    K_EOF,
+    K_TEXT, /* `"Base colour"`, in a hint */
+    K_BAD,  /* what the lexer has said is wrong: the parser says nothing more of it */
+    K_COUNT
 };
-extern const char *const token_describe[K_EOF + 1];
+extern const char *const token_describe[K_COUNT];
 
 /* --------------------------------------------------------------- builtins */
 
@@ -294,6 +297,7 @@ typedef struct Global {
     uint32_t count;       /* a shared or payload array's elements; 0 for one value */
     uint32_t structure;   /* a buffer's struct, when `ty` is T_STRUCT */
     uint32_t byte_offset; /* where a payload value starts in the payload */
+    fx_shader_about about;
 } Global;
 typedef struct Field {
     Str name;
@@ -302,12 +306,21 @@ typedef struct Field {
     Expr *def;
     float *values;
     uint32_t nvalues;
+    fx_shader_about about;
 } Field;
-typedef struct Block { Str name; bool placed; uint32_t slot, size, offset; Field *fields; uint32_t nfields; } Block;
+typedef struct Block { Str name; bool placed; uint32_t slot, size, offset; Field *fields; uint32_t nfields; fx_shader_about about; } Block;
 /* A buffer's element, laid out under std430: `size` apart in the buffer. */
 typedef struct Struct { Str name; uint32_t size, align, offset; Field *fields; uint32_t nfields; } Struct;
 typedef struct Constant { Str name; uint8_t ty; Expr *value; uint32_t offset; } Constant;
-typedef struct Function { Str name; uint8_t returns; Global *params; uint32_t nparams; Body body; uint32_t offset; } Function;
+typedef struct Function {
+    Str name;
+    uint8_t returns;
+    Global *params;
+    uint32_t nparams;
+    Body body;
+    uint32_t offset, end; /* its first byte, and the one after its last */
+    fx_shader_about about;
+} Function;
 /* The stages, in the order a module lists them; and a function, which is
    checked as part of none. */
 enum { WHERE_VERTEX, WHERE_FRAGMENT, WHERE_COMPUTE, WHERE_TASK, WHERE_MESH, STAGE_COUNT, WHERE_FUNCTION = STAGE_COUNT };
@@ -321,6 +334,7 @@ typedef struct Stage {
     uint32_t threads[3];              /* a group's size, for a compute, task or mesh stage */
     uint32_t vertices, primitives;    /* the most a mesh stage writes */
     uint8_t topology;
+    fx_shader_about about;
 } Stage;
 
 /* What makes a shader one only HLSL 6.6 and SPIR-V 1.5 can say, as bits: the
@@ -357,9 +371,16 @@ typedef struct Program {
 /* As fx_shader_token is, so the API hands the lexer its caller's array. */
 typedef struct Token { uint32_t kind, offset, len; } Token;
 
+/* A piece of the source that could not be read, and is not in the tree. */
+typedef struct Unread { uint32_t from, to; } Unread;
+
 typedef struct Ctx {
     const char *src;
     uint32_t len;
+    bool describe;    /* the module says where things are, and lists the functions */
+    bool library;     /* the source is functions: no stage is asked for */
+    fx_shader_place at; /* the last place_of(), which the next goes on from */
+    Vec unread;       /* Unread, in the order of the source; empty when all of it was read */
     Arena *scratch;   /* the tree, and every emitter's work */
     Arena *keep;      /* what the module hands back */
     Buf log;          /* in `keep` */
@@ -369,13 +390,20 @@ typedef struct Ctx {
 } Ctx;
 
 void report(Ctx *c, uint32_t offset, const char *fmt, ...);
+fx_shader_place place_of(Ctx *c, uint32_t offset); /* quick when asked in the order of the source */
+fx_shader_string kept(Arena *keep, const char *p, size_t n); /* a copy, null-terminated */
 static inline bool oom(Ctx *c) { return c->oom || c->scratch->failed || c->keep->failed; }
 
 /* How many tokens the source is, ending with an eof, of which the first
-   `cap` go to `out`; 0 and *where on a mistake, *what one of FX_SHADER_LEX_*. */
-uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what);
+   `cap` go to `out`; 0 and *where on a mistake, *what one of FX_SHADER_LEX_*.
+   With `told`, every mistake is reported to it, is a K_BAD, and is gone past. */
+uint32_t tokenize(const char *src, uint32_t len, Token *out, uint32_t cap, uint32_t *where, int *what, Ctx *told);
+/* False when there was no memory. What cannot be read is reported, is in
+   c->unread and not in the program, and the rest is read. */
 bool parse(Ctx *c, const Token *tokens, uint32_t ntokens, Program *out);
-void check(Ctx *c, Program *p); /* reports; c->count says how it went */
+/* Reports; c->count says how it went. Where something was not read, only what
+   is wrong whatever that says. */
+void check(Ctx *c, Program *p);
 void reach_functions(Program *p); /* fills p->reach, once; after check */
 bool writes_to(const Body *b, int binding);
 /* What the fragment stage calls its colours: `target`, then `target1` to `target7`. */
@@ -416,5 +444,11 @@ const uint8_t *emit_dxil(Ctx *c, const char *hlsl, size_t length, int stage, con
 /* Numbers as the source writes them. */
 bool parse_f32(Str s, float *out);
 bool parse_u32(Str s, unsigned base, uint32_t *out);
+
+/* Whether a name is in what could not be read, so that nothing is wrong with
+   it not being known. */
+bool in_unread(const Ctx *c, Str name);
+/* The most mistakes in reading that are said: past them, it is no shader. */
+enum { MOST_READING_FAULTS = 64 };
 
 #endif

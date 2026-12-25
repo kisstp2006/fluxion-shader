@@ -148,6 +148,26 @@ fn void dxil_from_cache() @test
 	assert(asked.loads == 4 && asked.key != first && sprites.bytes(shadercompiler::DXIL, FRAGMENT) == KEPT[..]);
 }
 
+const String HINTED = `
+// How it is lit.
+[[node, name("Half")]] float half_of([[range(0, 1)]] float x) { return x * 0.5; }
+vertex { position = vec4(half_of(1.0)); }
+[[once]] fragment { target = vec4(1.0); target3 = vec4(3.0); }
+`;
+
+fn void hints() @test
+{
+	shadercompiler::Options o = shadercompiler::default_options();
+	o.describe = 1;
+	shadercompiler::Module* m = shadercompiler::compile(HINTED, o)!!;
+	defer m.free();
+	assert(m.colours == (1 | 1 << 3) && m.about_stages[FRAGMENT.ordinal].hint_list()[0].name.str() == "once");
+	shadercompiler::Function half_of = m.function_list()[0];
+	assert(half_of.name.str() == "half_of" && half_of.about.comment.str() == "How it is lit.");
+	assert(half_of.about.hint_list()[1].argument_list()[0].text.str() == "Half");
+	assert(half_of.parameter_list()[0].about.hint_list()[0].argument_list()[1].number == 1.0);
+}
+
 fn void tokens() @test
 {
 	shadercompiler::Token[8] t;

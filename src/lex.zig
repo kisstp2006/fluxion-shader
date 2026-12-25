@@ -74,6 +74,9 @@ pub const Kind = enum {
 
     eof,
 
+    /// `"Base colour"`, its quotes with it: what a hint is told.
+    quoted,
+
     /// What to call this in a message, as a reader would say it.
     /// What a message calls it: "`(`", "a name", "the end of the source".
     pub fn describe(self: Kind) []const u8 {
@@ -111,6 +114,7 @@ pub const Error = error{
     MalformedNumber,
     /// A `/*` that reaches the end of the file.
     UnterminatedComment,
+    UnterminatedText,
 };
 
 /// Where lexing stopped, when it stopped badly.
@@ -142,6 +146,7 @@ pub fn tokenize(
             failure.* = .{ .offset = offset, .err = switch (err) {
                 c.FX_SHADER_LEX_UNEXPECTED_BYTE => error.UnexpectedByte,
                 c.FX_SHADER_LEX_MALFORMED_NUMBER => error.MalformedNumber,
+                c.FX_SHADER_LEX_UNTERMINATED_TEXT => error.UnterminatedText,
                 else => error.UnterminatedComment,
             } };
             return failure.err;
@@ -234,6 +239,17 @@ test "a byte that begins nothing is named where it is" {
     try testing.expectError(error.UnexpectedByte, tokenize(testing.allocator, "a # b", &failure));
     try testing.expectEqual(@as(u32, 2), failure.offset);
     try testing.expectError(error.UnexpectedByte, tokenize(testing.allocator, "a @ b", &failure));
+}
+
+test "a text in quotes is one token, and one that never ends says so" {
+    var failure: Failure = undefined;
+    const tokens = try tokenize(testing.allocator, "name(\"a \\\"b\\\" /* c\")", &failure);
+    defer testing.allocator.free(tokens);
+    try testing.expectEqual(@as(usize, 5), tokens.len);
+    try testing.expectEqual(Kind.quoted, tokens[2].kind);
+    try testing.expectEqualStrings("\"a \\\"b\\\" /* c\"", tokens[2].bytes);
+    try testing.expectError(error.UnterminatedText, tokenize(testing.allocator, "a \"b\nc\"", &failure));
+    try testing.expectEqual(@as(u32, 2), failure.offset);
 }
 
 test "a block comment that never ends says so" {

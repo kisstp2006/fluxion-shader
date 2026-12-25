@@ -159,6 +159,14 @@ typedef struct fx_shader_options {
        of space 1, a raytree t<n> of space 2; everything else is in space 0. */
     uint32_t storage_set;
     uint32_t bindless_set;
+    /* For a program that shows the shader to somebody: the module says where
+       each thing it lists is and what the comment above it says, and lists
+       the functions. Off, those are zero and empty, and cost nothing. */
+    uint32_t describe;
+    /* The source is functions for other shaders to take in, and what they
+       need: no stage is asked for, and nothing is wrong with what is declared
+       and never used. With `describe`, a module lists the functions. */
+    uint32_t library;
     /* DXIL: the folder dxcompiler.dll and dxil.dll are in, UTF-8; null for
        the one this library is in, then wherever Windows looks. */
     const char *dxc_directory;
@@ -167,7 +175,7 @@ typedef struct fx_shader_options {
 } fx_shader_options;
 
 /* The four targets of every shader, the sets 0, 1, 2 and 3, no names, a
-   colour, DXC beside this library, no cache. */
+   colour, nothing described, not a library, DXC beside this library, no cache. */
 FX_SHADER_API fx_shader_options fx_shader_default_options(void);
 
 typedef struct fx_shader_string {
@@ -198,10 +206,50 @@ typedef struct fx_shader_output {
     size_t mesh_length;
 } fx_shader_output;
 
+/* Somewhere in the source: bytes from its start, and the line and the column,
+   in characters, from one. All zero where nothing is said. */
+typedef struct fx_shader_place {
+    uint32_t offset;
+    uint32_t line;
+    uint32_t column;
+} fx_shader_place;
+
+typedef enum fx_shader_argument_kind {
+    FX_SHADER_ARGUMENT_NUMBER = 0, /* `0.5`, `-1` */
+    FX_SHADER_ARGUMENT_TEXT = 1,   /* `"Base colour"` */
+    FX_SHADER_ARGUMENT_WORD = 2    /* `linear`, `true` */
+} fx_shader_argument_kind;
+
+typedef struct fx_shader_hint_argument {
+    uint32_t kind;         /* an fx_shader_argument_kind */
+    float number;          /* a number's; 0 for the others */
+    fx_shader_string text; /* a text without its quotes, a word, a number as it is written */
+    fx_shader_place place;
+} fx_shader_hint_argument;
+
+/* `[[range(0, 1), name("Roughness")]]` before a declaration is two of these.
+   The compiler knows none of them and changes nothing by them: they are for
+   whoever reads the module, who says so, at `place`, of one it does not know. */
+typedef struct fx_shader_hint {
+    fx_shader_string name;
+    const fx_shader_hint_argument *arguments;
+    size_t argument_count;
+    fx_shader_place place;
+} fx_shader_hint;
+
+/* What the source says of something it declares, beside what it is. */
+typedef struct fx_shader_about {
+    const fx_shader_hint *hints; /* in the order they are written */
+    size_t hint_count;
+    fx_shader_string comment;    /* with `describe`: the comment right above, a line of it to a line, without what marks it as one */
+    fx_shader_place place;       /* with `describe`: the declared name, a stage's word */
+} fx_shader_about;
+
 typedef struct fx_shader_attribute {
     fx_shader_string name;
     uint32_t type;
     uint32_t location; /* layout(location = n), ATTRn, Location n */
+    fx_shader_about about;
 } fx_shader_attribute;
 
 typedef struct fx_shader_field {
@@ -211,6 +259,7 @@ typedef struct fx_shader_field {
     uint32_t offset;         /* bytes from the block's start, under std140 */
     uint32_t default_count;  /* floats in `defaults`, 0 when it says nothing */
     const float *defaults;   /* `float strength = 0.5;`: one per component */
+    fx_shader_about about;
 } fx_shader_field;
 
 typedef struct fx_shader_block {
@@ -219,6 +268,7 @@ typedef struct fx_shader_block {
     uint32_t size; /* bytes, a multiple of sixteen */
     const fx_shader_field *fields;
     size_t field_count;
+    fx_shader_about about;
 } fx_shader_block;
 
 typedef struct fx_shader_texture {
@@ -226,6 +276,7 @@ typedef struct fx_shader_texture {
     uint32_t slot;     /* 0 for the table's */
     uint32_t type;     /* one of the FX_SHADER_TEXTURE* types, or FX_SHADER_SAMPLER */
     uint32_t bindless; /* `texture2d pictures[];`, `sampler samplers[];`: the table's */
+    fx_shader_about about;
 } fx_shader_texture;
 
 /* A storage buffer: of a type's values, or of a struct's. */
@@ -239,6 +290,7 @@ typedef struct fx_shader_buffer {
     fx_shader_string struct_name; /* empty unless it is a struct */
     const fx_shader_field *fields; /* the struct's, offsets under std430 */
     size_t field_count;
+    fx_shader_about about;
 } fx_shader_buffer;
 
 /* A writable image. */
@@ -247,13 +299,33 @@ typedef struct fx_shader_image {
     uint32_t slot;
     uint32_t type;   /* one of the FX_SHADER_IMAGE* types */
     uint32_t format; /* an fx_shader_image_format */
+    fx_shader_about about;
 } fx_shader_image;
 
 /* What rays are followed through: a top level acceleration structure. */
 typedef struct fx_shader_raytree {
     fx_shader_string name;
     uint32_t slot; /* 0: there is one */
+    fx_shader_about about;
 } fx_shader_raytree;
+
+typedef struct fx_shader_parameter {
+    fx_shader_string name;
+    uint32_t type;
+    fx_shader_about about;
+} fx_shader_parameter;
+
+/* A function the source has, whether a stage calls it or not. */
+typedef struct fx_shader_function {
+    fx_shader_string name;
+    uint32_t returns; /* a type; FX_SHADER_VOID for one that gives nothing back */
+    const fx_shader_parameter *parameters;
+    size_t parameter_count;
+    /* All of it, from its type to its closing brace: bytes of the source. */
+    uint32_t source_offset;
+    uint32_t source_length;
+    fx_shader_about about;
+} fx_shader_function;
 
 /* What a shader asks of a device beyond its shader model and its SPIR-V. */
 typedef enum fx_shader_feature {
@@ -316,6 +388,11 @@ typedef struct fx_shader_module {
     const fx_shader_raytree *raytrees;
     size_t raytree_count;
     uint32_t colours;                    /* 1u << n: the fragment stage writes colour n, `target`, `target1` to `target7` */
+    fx_shader_about about_stages[FX_SHADER_STAGE_COUNT]; /* by stage; empty for one the source has not */
+    /* With `describe`: every function whose first line could be read, in the
+       order of the source, whether it compiled or not. */
+    const fx_shader_function *functions;
+    size_t function_count;
 } fx_shader_module;
 
 FX_SHADER_API uint32_t fx_shader_abi_version(void);
@@ -333,7 +410,8 @@ FX_SHADER_API void fx_shader_free(const fx_shader_module *module);
 typedef enum fx_shader_token_kind {
     FX_SHADER_TOKEN_IDENTIFIER = 41,
     FX_SHADER_TOKEN_NUMBER = 42,
-    FX_SHADER_TOKEN_EOF = 58
+    FX_SHADER_TOKEN_EOF = 58,
+    FX_SHADER_TOKEN_TEXT = 59 /* `"Base colour"`, its quotes with it: a hint's argument */
 } fx_shader_token_kind;
 
 typedef struct fx_shader_token {
@@ -345,7 +423,8 @@ typedef struct fx_shader_token {
 typedef enum fx_shader_lex_error {
     FX_SHADER_LEX_UNEXPECTED_BYTE = 1,
     FX_SHADER_LEX_MALFORMED_NUMBER = 2,
-    FX_SHADER_LEX_UNTERMINATED_COMMENT = 3
+    FX_SHADER_LEX_UNTERMINATED_COMMENT = 3,
+    FX_SHADER_LEX_UNTERMINATED_TEXT = 4
 } fx_shader_lex_error;
 
 /* The tokens of `source`, ending with one FX_SHADER_TOKEN_EOF, into

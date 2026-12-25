@@ -223,6 +223,39 @@ static void given_slots(void) {
     fx_shader_free(m);
 }
 
+/* What is said of a declaration: hints always, the rest when asked. */
+static void said_of_things(void) {
+    static const char source[] =
+        "/* How bright\n * it is. */\n[[range(0, 2), name(\"Bright\\nness\")]] uniform Look { float strength; }\n"
+        "[[node(true)]] float half_of(float x) { return x * 0.5; }\n"
+        "[[draws]] vertex { position = vec4(half_of(strength)); }\nfragment { target = vec4(1.0); }\n";
+    fx_shader_options options = fx_shader_default_options();
+    FX_CHECK(!options.describe && !options.library);
+    options.targets = 0;
+    const fx_shader_module *m = NULL;
+    FX_CHECK(fx_shader_compile(source, sizeof source - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    const fx_shader_about *look = &m->blocks[0].about;
+    FX_CHECK(look->hint_count == 2 && !look->comment.len && !look->place.line && !m->function_count);
+    FX_CHECK(!strcmp(look->hints[0].name.ptr, "range") && look->hints[0].argument_count == 2 && look->hints[0].place.line == 3 && look->hints[0].place.column == 3);
+    FX_CHECK(look->hints[0].arguments[1].kind == FX_SHADER_ARGUMENT_NUMBER && look->hints[0].arguments[1].number == 2.0f);
+    FX_CHECK(look->hints[1].arguments[0].kind == FX_SHADER_ARGUMENT_TEXT && !strcmp(look->hints[1].arguments[0].text.ptr, "Bright\nness"));
+    FX_CHECK(m->about_stages[FX_SHADER_VERTEX].hint_count == 1 && !m->about_stages[FX_SHADER_FRAGMENT].hint_count);
+    fx_shader_free(m);
+
+    options.describe = 1;
+    FX_CHECK(fx_shader_compile(source, sizeof source - 1, &options, &allocator, &m) == FX_SHADER_OK);
+    if (!m) return;
+    FX_CHECK(!strcmp(m->blocks[0].about.comment.ptr, "How bright\nit is.") && m->blocks[0].about.place.line == 3);
+    FX_CHECK(m->function_count == 1 && m->functions[0].parameter_count == 1 && m->functions[0].returns == FX_SHADER_FLOAT);
+    if (m->function_count == 1) {
+        const fx_shader_function *f = &m->functions[0];
+        FX_CHECK(f->about.hints[0].arguments[0].kind == FX_SHADER_ARGUMENT_WORD && !strcmp(f->parameters[0].name.ptr, "x"));
+        FX_CHECK(!memcmp(source + f->source_offset, "float half_of", 13) && source[f->source_offset + f->source_length - 1] == '}');
+    }
+    fx_shader_free(m);
+}
+
 static void mistakes(void) {
     static const char wrong[] = "vertex {\n    position = vec4(nothing);\n}\nfragment { target = vec4(1.0); }\n";
     fx_shader_options options = fx_shader_default_options();
@@ -430,6 +463,7 @@ int main(int argc, char **argv) {
     two_targets();
     more_targets();
     given_slots();
+    said_of_things();
     mistakes();
     tokens();
     refusals(sprites, sizeof sprites - 1, FX_SHADER_ALL_TARGETS);

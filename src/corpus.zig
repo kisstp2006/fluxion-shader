@@ -49,6 +49,7 @@ pub const all = [_]Shader{
     .{ .name = "biased", .source = biased },
     .{ .name = "two targets", .source = two_targets },
     .{ .name = "seven targets", .source = seven_targets },
+    .{ .name = "hints", .source = @embedFile("corpus/hints.fxs") },
 };
 
 /// How many of `all` the golden hashes cover.

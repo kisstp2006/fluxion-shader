@@ -1453,6 +1453,177 @@ test "what the parser refuses, and what it says" {
     try expectRefused("vertex { [[unroll] for (int i = 0; i < 4; i += 1) { } }", "expected `]`");
 }
 
+/// Everything said about a source, `line:column: what`, one to a line.
+fn expectMistakes(source: []const u8, expected: []const u8) !void {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    try testing.expectError(shader.Error.CompileFailed, shader.compile(testing.allocator, source, &log.writer));
+    var said: std.ArrayList(u8) = .empty;
+    defer said.deinit(testing.allocator);
+    var lines = std.mem.splitScalar(u8, log.written(), '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == ' ') continue;
+        try said.appendSlice(testing.allocator, line);
+        try said.append(testing.allocator, '\n');
+    }
+    try testing.expectEqualStrings(expected, said.items);
+}
+
+test "every mistake is said, and what stands between them is read" {
+    // Statements: each its own mistake; what the broken ones declare is not missed.
+    try expectMistakes(
+        \\vertex {
+        \\    float a = ;
+        \\    vec2 b = vec2(a, 1.0;
+        \\    float c = b.x + nothing;
+        \\    position = vec4(b, c, 1.0)
+        \\    c = 2.0;
+        \\}
+        \\fragment {
+        \\    if (uv.x > ) { target = missing; } else { float d = 1.0 +; }
+        \\    for (int i = 0 i < 4; i += 1) { target = vec4(i, vec2(1.0)); }
+        \\    while { discard }
+        \\    target = vec4(1.0);
+        \\}
+    ,
+        \\2:15: expected a value, found `;`
+        \\3:25: expected `)`, found `;`
+        \\6:5: expected `;`, found a name
+        \\9:16: expected a value, found `)`
+        \\9:62: expected a value, found `;`
+        \\10:20: expected `;`, found a name
+        \\11:11: expected `(`, found `{`
+        \\11:21: expected `;`, found `}`
+        \\4:21: `nothing` is not anything this shader declared
+        \\9:29: `missing` is not anything this shader declared
+        \\10:51: this part is int, and a float was wanted
+        \\10:46: `vec4` wants 4 components, and this gives 3
+        \\
+    );
+    // Declarations: what is broken in one is not said again of what uses it.
+    try expectMistakes(
+        \\attribute vec2 corner : x;
+        \\attribute vec2 other
+        \\varying nonsense uv;
+        \\uniform Frame : 0 {
+        \\    mat4 ;
+        \\    float strength = 0.5
+        \\    vec4 [2] tint;
+        \\    vec4 colour;
+        \\}
+        \\struct Particle { vec3 place; float age[2]; float life; }
+        \\readonly buffer Particle particles : 0;
+        \\vec4 shade(vec2 at, float) { return wrong(at); }
+        \\float half_of(float x) { return x * strength * colour; }
+        \\vertex { position = vec4(corner + other, particles[0].age, 1.0); }
+        \\fragment { target = shade(uv) * tint * unknown; }
+        \\fragment { }
+    ,
+        \\1:25: expected a number, found a name
+        \\3:1: expected `;`, found `varying`
+        \\3:9: expected a type, found a name that is not one
+        \\5:10: expected a name, found `;`
+        \\7:5: expected `;`, found a name
+        \\7:10: expected a name, found `[`
+        \\10:40: a struct's field is one value: HLSL and SPIR-V lay an array in a struct out differently
+        \\12:26: expected a name, found `)`
+        \\16:1: a second fragment stage; there is one of each
+        \\13:46: this return is vec4, and a float was wanted
+        \\15:40: `unknown` is not anything this shader declared
+        \\
+    );
+}
+
+test "a brace left out or one too many is said once, where it is" {
+    const stages = "vertex { position = shade(vec2(0.0)); }\nfragment { target = vec4(1.0); }\n";
+    try expectMistakes("float half_of(float x) {\n    if (x > 1.0) { return 1.0;\n    return x;\n}\nvec4 shade(vec2 at) { return vec4(at, at); }\n" ++ stages,
+        \\1:24: this block was never closed
+        \\
+    );
+    try expectMistakes("vec4 shade(vec2 at) {\n    for (int i = 0; i < 4; i += 1) {\n        at += at;\n    return vec4(at, at);\n}\n" ++ stages,
+        \\1:21: this block was never closed
+        \\
+    );
+    try expectMistakes("vec4 shade(vec2 at) {\n    if (at.x > 1.0) { at = at; } }\n    at += at;\n    return vec4(at, at);\n}\n" ++ stages ++ "vertex { }\n",
+        \\3:5: `at` is not a type, and nothing else may start a declaration
+        \\8:1: a second vertex stage; there is one of each
+        \\
+    );
+    try expectMistakes("uniform Frame {\n    vec4 tint;\nvec4 shade(vec2 at) { return tint; }\n" ++ stages,
+        \\1:1: this uniform block was never closed
+        \\
+    );
+}
+
+test "a brace left out at the start is said once, and what it opens is read" {
+    try expectMistakes("float half_of(float x)\n    return x * wrong;\n}\nuniform Frame {\n    vec4 tint;\nconst float pi = 3.14;\nvertex\n    position = tint * half_of(pi);\n}\nfragment { target = nothing; }\n",
+        \\2:5: expected `{`, found `return`
+        \\4:1: this uniform block was never closed
+        \\8:5: expected `{`, found a name
+        \\2:16: `wrong` is not anything this shader declared
+        \\10:21: `nothing` is not anything this shader declared
+        \\
+    );
+    try expectMistakes("float half_of(float x);\nvertex { position = vec4(1.0); }\nfragment { target = nothing; }\n",
+        \\1:23: expected `{`, found `;`
+        \\3:21: `nothing` is not anything this shader declared
+        \\
+    );
+}
+
+test "what is no token at all is said, each of them, and the rest is read" {
+    try expectMistakes("vertex {\n    float a = 1.2.3;\n    float b = a @ 2.0;\n    position = vec4(\"four\");\n    float caf\xc3\xa9 = b + nothing;\n}\nfragment { target = \"red; }\n/* and so on",
+        \\2:15: this is not a number
+        \\3:17: this is not part of anything the language has
+        \\5:14: this is not part of anything the language has
+        \\7:21: this text reaches the end of its line: it ends with a `"`
+        \\8:1: this comment reaches the end of the source
+        \\4:21: expected a value, found a text in quotes
+        \\
+    );
+}
+
+test "a hint that cannot be read is said to be, and what it is said of is read" {
+    const rest = "\nvertex { position = vec4(corner, 0.0, 1.0); }\nfragment { target = nothing; }\n";
+    const nothing = "3:21: `nothing` is not anything this shader declared\n";
+    try expectMistakes("[[range(0, )]] attribute vec2 corner;" ++ rest, "1:12: a hint is told a number, a text in quotes or a word, and this is `)`\n" ++ nothing);
+    try expectMistakes("[[range(0, 1) attribute vec2 corner;" ++ rest, "1:15: expected `]`, found `attribute`\n" ++ nothing);
+    try expectMistakes("[[]] attribute vec2 corner;" ++ rest, "1:3: expected the name of a hint, found `]`\n" ++ nothing);
+    try expectMistakes("[srgb] attribute vec2 corner;" ++ rest, "1:2: expected `[`, found a name\n" ++ nothing);
+    try expectMistakes("[[name(\"a\\qb\")]] attribute vec2 corner;" ++ rest, "1:10: a `\\` in a text is followed by `n`, for a line's end, by `\"` or by another `\\`\n" ++ nothing);
+    try expectRefused("[[srgb]] varying vec2 uv;", "1:3: a hint is for who reads the module, and a varying is not in one");
+}
+
+test "the longest shader of mistakes ends, and so does one cut short anywhere" {
+    // More than anybody reads: the first of them, and then it stops.
+    const line = "attribute ;\n";
+    const lines: [5000][line.len]u8 = @splat(line.*);
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    try testing.expectError(shader.Error.CompileFailed, shader.compile(testing.allocator, std.mem.asBytes(&lines), &log.writer));
+    try testing.expectEqual(@as(usize, 64), std.mem.count(u8, log.written(), "expected a type"));
+
+    // Every tenth byte or so of the newest shaders: cut there, and one byte of it another.
+    for (@import("corpus.zig").modern) |each| {
+        const text = try testing.allocator.dupe(u8, each.source);
+        defer testing.allocator.free(text);
+        const bytes = "{}()[];\"/*=,x0@\n";
+        var at: usize = 0;
+        while (at < text.len) : (at += 11) {
+            log.clearRetainingCapacity();
+            for ([_][]const u8{ text[0..at], text }, [_]u8{ text[at], bytes[at % bytes.len] }) |source, byte| {
+                const was = text[at];
+                text[at] = byte;
+                defer text[at] = was;
+                if (shader.compileWith(testing.allocator, source, &log.writer, .{ .targets = .{} })) |compiled| {
+                    var module = compiled;
+                    module.deinit();
+                } else |err| try testing.expectEqual(shader.Error.CompileFailed, err);
+            }
+        }
+    }
+}
+
 test "a message points at the line and the column, with the line under it" {
     var log: std.Io.Writer.Allocating = .init(testing.allocator);
     defer log.deinit();
@@ -1485,4 +1656,83 @@ test "messages are kept as data too" {
     try testing.expectEqual(@as(u32, 14), found[0].column);
     try testing.expectEqualStrings("`nonsense` is not anything this shader declared", found[0].message);
     try testing.expectEqual(@as(usize, 0), (try shader.problems(testing.allocator, arena.allocator(), sprites)).len);
+}
+
+test "a hint changes nothing, and a slot left out is as one written" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const hinted: []const u8 = @embedFile("corpus/hints.fxs");
+    var plain = hinted;
+    for ([_][2][]const u8{
+        .{ "[[layout(\"position\")]] ", "" },
+        .{ "vec2 corner;", "vec2 corner : 0;" },
+        .{ "[[group(\"Surface\")]]\n", "" },
+        .{ "Look {", "Look : 0 {" },
+        .{ "    [[range(0, 0.5), name(\"Rough \\\"ness\\\"\")]]\n    [[order(-1)]] ", "    " },
+        .{ "[[color]] ", "" },
+        .{ "[[srgb, default(white)]] texture2d picture;", "texture2d picture : 0;" },
+        .{ "[[node]] ", "" },
+        .{ "[[name(\"Where\")]] ", "" },
+        .{ "[[once(true)]]\n", "" },
+    }) |change| {
+        try testing.expect(std.mem.find(u8, plain, change[0]) != null);
+        plain = try std.mem.replaceOwned(u8, arena.allocator(), plain, change[0], change[1]);
+    }
+    // The loop's own word is all that is left of them.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, plain, "[["));
+    var with = try build(hinted);
+    defer with.deinit();
+    var without = try build(plain);
+    defer without.deinit();
+    try testing.expectEqualStrings(without.glsl.vertex, with.glsl.vertex);
+    try testing.expectEqualStrings(without.glsl_es.fragment, with.glsl_es.fragment);
+    try testing.expectEqualStrings(without.hlsl.fragment, with.hlsl.fragment);
+    try testing.expectEqualSlices(u32, without.spirv.vertex, with.spirv.vertex);
+    try testing.expectEqualSlices(u32, without.spirv.fragment, with.spirv.fragment);
+}
+
+test "a comment is read the same with a carriage return at the end of its lines" {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    const source = try std.mem.replaceOwned(u8, testing.allocator, @embedFile("corpus/hints.fxs"), "\n", "\r\n");
+    defer testing.allocator.free(source);
+    var module = try shader.compileWith(testing.allocator, source, &log.writer, .{ .describe = true });
+    defer module.deinit();
+    try testing.expectEqualStrings("How rough it is.\nNot below 0.", module.blocks[0].fields[0].about.comment);
+    try testing.expectEqualStrings("", module.blocks[0].fields[1].about.comment);
+    try testing.expectEqualStrings("How it is lit.", module.functions[0].about.comment);
+    try testing.expectEqual(@as(u32, 14), module.blocks[0].fields[0].about.place.line);
+}
+
+test "a source of functions compiles as a library, and as a shader does not" {
+    const source = "texture2d picture;\nprivate vec4 coat;\nfloat half_of(float x) { return x * 0.5; }\n";
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = try shader.compileWith(testing.allocator, source, &log.writer, .{ .library = true, .describe = true });
+    defer module.deinit();
+    try testing.expectEqual(@as(usize, 1), module.functions.len);
+    try testing.expectEqualStrings("float half_of(float x) { return x * 0.5; }", source[module.functions[0].source_offset..][0..module.functions[0].source_length]);
+    try testing.expectEqualStrings("", module.glsl.vertex);
+    try expectRefused(source, "there is no vertex stage");
+    // What is wrong in a function is wrong in a library too.
+    try testing.expectError(shader.Error.CompileFailed, shader.compileWith(testing.allocator, "float half_of(float x) { return y; }", &log.writer, .{ .library = true }));
+}
+
+test "what is said of a declaration comes with it: its hints, its comment and its place" {
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var module = try shader.compileWith(testing.allocator, @embedFile("corpus/hints.fxs"), &log.writer, .{ .describe = true });
+    defer module.deinit();
+    const roughness = module.blocks[0].fields[0].about;
+    try testing.expectEqualStrings("How rough it is.\nNot below 0.", roughness.comment);
+    try testing.expectEqual(@as(f32, 0.5), roughness.hint("range").?.arguments[1].number);
+    try testing.expectEqualStrings("Rough \"ness\"", roughness.hint("name").?.arguments[0].text);
+    try testing.expectEqual(@as(?shader.Hint, null), roughness.hint("nothing"));
+    try testing.expectEqualStrings("white", module.textures[0].about.hint("default").?.arguments[0].text);
+    try testing.expectEqualStrings("once", module.about_stages[@backingInt(shader.Stage.fragment)].hints[0].name);
+    try testing.expectEqual(@as(usize, 1), module.functions.len);
+    const shade = module.functions[0];
+    try testing.expectEqualStrings("shade", shade.name);
+    try testing.expectEqual(shader.Type.vec2, shade.parameters[0].ty);
+    try testing.expectEqualStrings("name", shade.parameters[0].about.hints[0].name);
 }

@@ -15,24 +15,30 @@ typedef struct Owned {
 uint32_t fx_shader_abi_version(void) { return FX_SHADER_ABI_VERSION; }
 
 fx_shader_options fx_shader_default_options(void) {
-    fx_shader_options o = { FX_SHADER_ALL_TARGETS, 0, 1, 0, 0, 2, 3, 0, 0 };
-    return o;
-}
-
-static fx_shader_string kept(Arena *keep, const char *p, size_t n) {
-    char *q = arena_alloc(keep, n + 1);
-    if (q) {
-        if (n) memcpy(q, p, n);
-        q[n] = 0;
-    }
-    return (fx_shader_string){ q, n };
+    return (fx_shader_options){ .targets = FX_SHADER_ALL_TARGETS, .texture_set = 1, .storage_set = 2, .bindless_set = 3 };
 }
 
 static const char *const target_names[FX_SHADER_TARGET_COUNT] = { "glsl_330", "glsl_es_300", "hlsl_50", "spirv_vulkan", "hlsl_66", "dxil" };
 
 static fx_shader_field kept_field(Arena *keep, const Field *f) {
     return (fx_shader_field){ kept(keep, f->name.p, f->name.n), f->ty, f->count, f->byte_offset, f->def ? f->nvalues : 0,
-                              f->def ? arena_dup(keep, f->values, f->nvalues * sizeof(float)) : 0 };
+                              f->def ? arena_dup(keep, f->values, f->nvalues * sizeof(float)) : 0, f->about };
+}
+
+/* The functions, for whoever shows them: also of a source that did not
+   compile, whose mistakes may be in another. */
+static void functions(Arena *keep, const Program *p, fx_shader_module *m) {
+    fx_shader_function *all = arena_alloc(keep, p->nfunctions * sizeof *all + 1);
+    if (!all) return;
+    for (uint32_t i = 0; i < p->nfunctions; i++) {
+        const Function *f = &p->functions[i];
+        fx_shader_parameter *parameters = arena_alloc(keep, f->nparams * sizeof *parameters + 1);
+        if (!parameters) return;
+        for (uint32_t j = 0; j < f->nparams; j++)
+            parameters[j] = (fx_shader_parameter){ kept(keep, f->params[j].name.p, f->params[j].name.n), f->params[j].ty, f->params[j].about };
+        all[i] = (fx_shader_function){ kept(keep, f->name.p, f->name.n), f->returns, parameters, f->nparams, f->offset, f->end - f->offset, f->about };
+    }
+    m->functions = all, m->function_count = p->nfunctions;
 }
 
 /* The buffers, the images, the raytree and what the stages are, for whoever lays out
@@ -46,7 +52,7 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
         const Global *b = &p->buffers[i];
         fx_shader_buffer *out = &buffers[i];
         *out = (fx_shader_buffer){ kept(keep, b->name.p, b->name.n), b->slot, b->writable, b->bindless, b->ty, buffer_stride(p, b),
-                                   { "", 0 }, 0, 0 };
+                                   { "", 0 }, 0, 0, b->about };
         if (b->ty != T_STRUCT) continue;
         const Struct *st = &p->structs[b->structure];
         fx_shader_field *fields = arena_alloc(keep, st->nfields * sizeof *fields + 1);
@@ -57,11 +63,12 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
         out->fields = fields, out->field_count = st->nfields;
     }
     for (uint32_t i = 0; i < p->nimages; i++)
-        images[i] = (fx_shader_image){ kept(keep, p->images[i].name.p, p->images[i].name.n), p->images[i].slot, p->images[i].ty, p->images[i].format };
+        images[i] = (fx_shader_image){ kept(keep, p->images[i].name.p, p->images[i].name.n), p->images[i].slot, p->images[i].ty, p->images[i].format,
+                                       p->images[i].about };
     m->buffers = buffers, m->buffer_count = p->nbuffers;
     m->images = images, m->image_count = p->nimages;
     for (uint32_t i = 0; i < p->nraytrees; i++)
-        raytrees[i] = (fx_shader_raytree){ kept(keep, p->raytrees[i].name.p, p->raytrees[i].name.n), p->raytrees[i].slot };
+        raytrees[i] = (fx_shader_raytree){ kept(keep, p->raytrees[i].name.p, p->raytrees[i].name.n), p->raytrees[i].slot, p->raytrees[i].about };
     m->raytrees = raytrees, m->raytree_count = p->nraytrees;
     m->colours = p->depth_only ? 0 : p->colours;
     if (p->uses & USES(USES_RAYS)) m->features |= FX_SHADER_FEATURE_RAYS;
@@ -69,6 +76,7 @@ static void newer_metadata(Arena *keep, const Program *p, fx_shader_module *m) {
         const Stage *st = &p->stages[stage];
         if (!st->present) continue;
         m->stages |= FX_SHADER_STAGE_BIT(stage);
+        m->about_stages[stage] = st->about;
         if (stage_has_group(stage)) m->groups[stage] = (fx_shader_group){ st->threads[0], st->threads[1], st->threads[2] };
     }
     const Stage *mesh = &p->stages[WHERE_MESH];
@@ -85,17 +93,18 @@ static void metadata(Arena *keep, const Program *p, fx_shader_module *m) {
     fx_shader_texture *textures = arena_alloc(keep, p->ntextures * sizeof *textures + 1);
     if (!attributes || !blocks || !textures) return;
     for (uint32_t i = 0; i < p->nattributes; i++)
-        attributes[i] = (fx_shader_attribute){ kept(keep, p->attributes[i].name.p, p->attributes[i].name.n), p->attributes[i].ty, p->attributes[i].slot };
+        attributes[i] = (fx_shader_attribute){ kept(keep, p->attributes[i].name.p, p->attributes[i].name.n), p->attributes[i].ty, p->attributes[i].slot,
+                                               p->attributes[i].about };
     for (uint32_t i = 0; i < p->nblocks; i++) {
         const Block *b = &p->blocks[i];
         fx_shader_field *fields = arena_alloc(keep, b->nfields * sizeof *fields + 1);
         if (!fields) return;
         for (uint32_t j = 0; j < b->nfields; j++) fields[j] = kept_field(keep, &b->fields[j]);
-        blocks[i] = (fx_shader_block){ kept(keep, b->name.p, b->name.n), b->slot, b->size, fields, b->nfields };
+        blocks[i] = (fx_shader_block){ kept(keep, b->name.p, b->name.n), b->slot, b->size, fields, b->nfields, b->about };
     }
     for (uint32_t i = 0; i < p->ntextures; i++)
         textures[i] = (fx_shader_texture){ kept(keep, p->textures[i].name.p, p->textures[i].name.n), p->textures[i].slot, p->textures[i].ty,
-                                           p->textures[i].bindless };
+                                           p->textures[i].bindless, p->textures[i].about };
     m->attributes = attributes, m->attribute_count = p->nattributes;
     m->blocks = blocks, m->block_count = p->nblocks;
     m->textures = textures, m->texture_count = p->ntextures;
@@ -166,19 +175,17 @@ static const void *emit_stage(Ctx *c, const Program *p, const fx_shader_options 
 
 /* Tokens, tree and types; false when something was reported. */
 static bool front(Ctx *c, Program *program, bool depth_only) {
-    static const char *const lex_messages[] = { "", "this is not part of anything the language has", "this is not a number", "this comment reaches the end of the source" };
     uint32_t cap = c->len / 4 + 16, where = 0;
     int what = 0;
     Token *tokens = arena_alloc(c->scratch, cap * sizeof(Token));
     if (!tokens) return false;
-    uint32_t n = tokenize(c->src, c->len, tokens, cap, &where, &what);
-    if (n > cap) {
-        if (!(tokens = arena_alloc(c->scratch, n * sizeof(Token)))) return false;
-        n = tokenize(c->src, c->len, tokens, n, &where, &what);
-    }
-    if (!n) {
-        report(c, where, "%s", lex_messages[what]);
-        return false;
+    uint32_t n = tokenize(c->src, c->len, tokens, cap, &where, &what, 0);
+    if (n > cap || !n) {
+        /* Again, with room: for all there are, or, where something is not a
+           token at all, for the most there can be, each such place said once. */
+        cap = n ? n : c->len + 2;
+        if (!(tokens = arena_alloc(c->scratch, cap * sizeof(Token)))) return false;
+        n = tokenize(c->src, c->len, tokens, cap, &where, &what, n ? 0 : c);
     }
     if (!parse(c, tokens, n, program)) return false;
     program->depth_only = depth_only;
@@ -198,9 +205,12 @@ int fx_shader_compile(const char *source, size_t length, const fx_shader_options
     keep.alloc = scratch.alloc = &owned->alloc;
     fx_shader_module *m = &owned->m;
 
-    Ctx c = { source ? source : "", (uint32_t)length, &scratch, &keep, { 0, 0, 0, &keep }, { 0 }, 0, false };
+    Ctx c = { .src = source ? source : "", .len = (uint32_t)length, .describe = options->describe != 0, .library = options->library != 0,
+              .scratch = &scratch, .keep = &keep, .log = { 0, 0, 0, &keep } };
     Program program;
+    memset(&program, 0, sizeof program);
     bool ok = front(&c, &program, options->depth_only != 0);
+    if (c.describe) functions(&keep, &program, m);
     if (ok) {
         Buf text = { 0, 0, 0, &scratch };
         Spirv *spirv = 0;
@@ -264,7 +274,7 @@ int fx_shader_tokenize(const char *source, size_t length, fx_shader_token *token
     if ((!source && length) || (!tokens && capacity) || !count || length > 0xFFFFFFF0u) return FX_SHADER_INVALID_ARGUMENT;
     uint32_t where = 0;
     int what = 0;
-    uint32_t n = tokenize(source ? source : "", (uint32_t)length, (Token *)tokens, capacity > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)capacity, &where, &what);
+    uint32_t n = tokenize(source ? source : "", (uint32_t)length, (Token *)tokens, capacity > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)capacity, &where, &what, 0);
     *count = n;
     if (n) return FX_SHADER_OK;
     if (error) *error = (uint32_t)what;
@@ -272,7 +282,7 @@ int fx_shader_tokenize(const char *source, size_t length, fx_shader_token *token
     return FX_SHADER_COMPILE_FAILED;
 }
 
-const char *fx_shader_token_describe(uint32_t kind) { return kind <= K_EOF ? token_describe[kind] : ""; }
+const char *fx_shader_token_describe(uint32_t kind) { return kind < K_BAD ? token_describe[kind] : ""; }
 
 const char *fx_shader_type_spelling(uint32_t type, uint32_t language) {
     if (type >= T_COUNT || language > 2) return "";

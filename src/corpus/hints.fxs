@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Hints on everything that takes them, and slots left to the compiler: every
+// target writes it as it would without the hints and with the slots written.
+
+[[layout("position")]] attribute vec2 corner;
+attribute mat4 placement : 1;
+varying vec2 uv;
+
+[[group("Surface")]]
+uniform Look {
+    // How rough it is.
+    // Not below 0.
+    [[range(0, 0.5), name("Rough \"ness\"")]]
+    [[order(-1)]] float roughness = 0.5; // A comment of its own line.
+    [[color]] vec4 tint;
+}
+
+[[srgb, default(white)]] texture2d picture;
+
+/* How it is lit. */
+[[node]] vec4 shade([[name("Where")]] vec2 at, float much) {
+    [[dont_unroll]] for (int i = 0; i < 4; i += 1) { much *= 0.5; }
+    return sample(picture, at) * much;
+}
+
+vertex {
+    uv = corner;
+    position = placement * vec4(corner, 0.0, 1.0);
+}
+
+[[once(true)]]
+fragment {
+    target = shade(uv, roughness) * tint;
+}

@@ -118,11 +118,69 @@ pub const Output = union(enum) {
     bytes: Binaries,
 };
 
+/// Somewhere in the source: bytes from its start, and the line and the
+/// column, in characters, from one. All nought where nothing is said.
+pub const Place = c.fx_shader_place;
+
+/// `[[range(0, 1), name("Roughness")]]` before a declaration is two of these.
+/// The compiler knows none of them and changes nothing by them: they are for
+/// whoever reads the module, who says so, at `place`, of one it does not know.
+pub const Hint = struct {
+    name: []const u8,
+    arguments: []const Argument,
+    place: Place,
+
+    pub const Argument = struct {
+        kind: enum(u32) { number, text, word },
+        /// A number's; nought for the others.
+        number: f32,
+        /// A text without its quotes, a word, a number as it is written.
+        text: []const u8,
+        place: Place,
+    };
+};
+
+/// What the source says of something it declares, beside what it is.
+pub const About = struct {
+    /// In the order they are written.
+    hints: []const Hint = &.{},
+    /// With `Options.describe`: the comment right above, a line of it to a
+    /// line, without what marks it as one.
+    comment: []const u8 = "",
+    /// With `Options.describe`: where the declared name is, or a stage's word.
+    place: Place = .{ .offset = 0, .line = 0, .column = 0 },
+
+    /// The first hint of that name, or null.
+    pub fn hint(self: About, name: []const u8) ?Hint {
+        for (self.hints) |each| if (std.mem.eql(u8, each.name, name)) return each;
+        return null;
+    }
+};
+
+pub const Parameter = struct {
+    name: []const u8,
+    ty: ast.Type,
+    about: About = .{},
+};
+
+/// A function the source has, whether a stage calls it or not.
+pub const Function = struct {
+    name: []const u8,
+    /// `void` for one that gives nothing back.
+    returns: ast.Type,
+    parameters: []const Parameter,
+    /// All of it, from its type to its closing brace: bytes of the source.
+    source_offset: u32,
+    source_length: u32,
+    about: About = .{},
+};
+
 pub const Attribute = struct {
     name: []const u8,
     ty: ast.Type,
     /// `layout(location = n)` on one backend, `ATTRn` on the other.
     location: u32,
+    about: About = .{},
 };
 
 pub const Field = struct {
@@ -140,6 +198,7 @@ pub const Field = struct {
     /// - `float strength = 0.5;` - one float per component, or null when it
     /// says nothing. Only numbers are written there, so this is all of it.
     default: ?[]const f32 = null,
+    about: About = .{},
 };
 
 pub const Block = struct {
@@ -150,6 +209,7 @@ pub const Block = struct {
     /// What to make the buffer, in bytes. Already a multiple of sixteen.
     size: u32,
     fields: []const Field,
+    about: About = .{},
 
     /// Where one field starts, or null if there is no field by that name.
     pub fn offsetOf(self: Block, name: []const u8) ?u32 {
@@ -177,6 +237,7 @@ pub const Texture = struct {
     bindless: bool = false,
     /// `sampler samplers[];`: the table's samplers, not a texture.
     sampler: bool = false,
+    about: About = .{},
 };
 
 /// A storage buffer: an array of a type's values or of a struct's, as long
@@ -196,6 +257,7 @@ pub const Buffer = struct {
     /// The struct's name and fields, offsets under `std430`; empty for a type.
     struct_name: []const u8 = "",
     fields: []const Field = &.{},
+    about: About = .{},
 };
 
 /// A writable image.
@@ -204,6 +266,7 @@ pub const Image = struct {
     slot: u32,
     ty: ast.Type,
     format: ast.ImageFormat,
+    about: About = .{},
 };
 
 /// What rays are followed through: a top level acceleration structure.
@@ -211,6 +274,7 @@ pub const Raytree = struct {
     name: []const u8,
     /// Nought: there is one.
     slot: u32,
+    about: About = .{},
 };
 
 /// What a mesh stage writes at most, and of what.
@@ -271,6 +335,11 @@ spirv_version: u32 = 0x00010000,
 /// Which colours the fragment stage writes: bit `n` for `target` (0) and
 /// `target1` to `target7`; none for one compiled depth only.
 colours: u8 = 0,
+/// What is said of each stage, by `target.Stage`; empty for one the source
+/// has not.
+about_stages: [target.stage_count]About = @splat(.{}),
+/// With `Options.describe`: every function, in the order of the source.
+functions: []const Function = &.{},
 /// Worked out on demand by `uniformBlockNames` and `textureNames`, and kept
 /// so that asking twice costs once.
 block_names: ?[]const [:0]const u8 = null,

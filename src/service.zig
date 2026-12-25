@@ -193,7 +193,7 @@ pub const type_docs = [_]Word{
 };
 
 pub const keyword_docs = [_]Word{
-    .{ .name = "attribute", .detail = "attribute TYPE NAME : LOCATION;", .doc = "What each vertex brings with it, for the vertex stage." },
+    .{ .name = "attribute", .detail = "attribute TYPE NAME : LOCATION;", .doc = "What each vertex brings with it, for the vertex stage. A location left out is the least that is free, as every slot is." },
     .{ .name = "varying", .detail = "varying TYPE NAME;", .doc = "What the vertex stage hands the fragment stage, blended across the triangle." },
     .{ .name = "uniform", .detail = "uniform NAME : SLOT { TYPE NAME; ... }", .doc = "A block of numbers the program sets for a whole draw. A field may say what it starts as: `float strength = 0.5;`." },
     .{ .name = "private", .detail = "private TYPE NAME;", .doc = "A value of one stage's run, one pixel's or one vertex's, that its functions read and write. What it holds before it is written is not said." },
@@ -272,7 +272,7 @@ fn builtinDoc(name: []const u8) ?@TypeOf(builtin_docs[0]) {
 /// A piece of the source as the scan sees it: never an error, whatever the
 /// bytes.
 const Lexeme = struct {
-    kind: enum { word, number, comment, punct },
+    kind: enum { word, number, quoted, comment, punct },
     start: u32,
     end: u32,
 
@@ -316,6 +316,12 @@ fn scan(arena: Allocator, source: []const u8) Allocator.Error![]const Lexeme {
                 break;
             }
             try out.append(arena, .{ .kind = .number, .start = @intCast(start), .end = @intCast(at) });
+        } else if (c == '"') {
+            // To its end or, while it is being written, its line's.
+            at += 1;
+            while (at < source.len and source[at] != '"' and source[at] != '\n') at += if (source[at] == '\\' and at + 1 < source.len and source[at + 1] != '\n') 2 else 1;
+            if (at < source.len and source[at] == '"') at += 1;
+            try out.append(arena, .{ .kind = .quoted, .start = @intCast(start), .end = @intCast(at) });
         } else {
             at += 1;
             try out.append(arena, .{ .kind = .punct, .start = @intCast(start), .end = @intCast(at) });
@@ -502,9 +508,22 @@ fn matching(source: []const u8, lexemes: []const Lexeme, at: usize) ?usize {
     return null;
 }
 
-/// The `//` comments on the lines right above the lexeme at `index`, their
-/// slashes taken off, as one text.
-fn docAbove(arena: Allocator, source: []const u8, lexemes: []const Lexeme, index: usize) ?[]const u8 {
+/// Where a declaration's hints start, `[[range(0, 1)]]`, if it has any.
+fn beforeHints(source: []const u8, lexemes: []const Lexeme, index: usize) usize {
+    var at = index;
+    while (at > 0 and std.mem.eql(u8, lexemes[at - 1].text(source), "]")) {
+        var open = at - 1;
+        while (open > 0 and !std.mem.eql(u8, lexemes[open].text(source), "[")) open -= 1;
+        if (open == 0 or !std.mem.eql(u8, lexemes[open - 1].text(source), "[")) return at;
+        at = open - 1;
+    }
+    return at;
+}
+
+/// The `//` comments on the lines right above the declaration at `declared`,
+/// or above its hints, their slashes taken off, as one text.
+fn docAbove(arena: Allocator, source: []const u8, lexemes: []const Lexeme, declared: usize) ?[]const u8 {
+    const index = beforeHints(source, lexemes, declared);
     var first = index;
     var line_start = lineStart(source, lexemes[index].start);
     while (first > 0) {
@@ -581,6 +600,7 @@ fn tokensOf(arena: Allocator, source: []const u8, lexemes: []const Lexeme, decls
         const kind: TokenKind = switch (l.kind) {
             .comment => .comment,
             .number => .number,
+            .quoted => .constant,
             .punct => continue,
             .word => kindOfWord(source, l, decls) orelse continue,
         };
@@ -854,6 +874,24 @@ test "what a source declares is found, with its scope and the doc above it" {
     const in_stage: u32 = @intCast(std.mem.find(u8, example, "target").?);
     try testing.expect(declarationOf(a.declarations, "amount", in_body) != null);
     try testing.expect(declarationOf(a.declarations, "amount", in_stage) == null);
+}
+
+test "the doc of what has hints is the comment above them, and a text in quotes is one piece" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const analysis = try analyze(testing.allocator, arena_state.allocator(),
+        \\uniform Look {
+        \\    // How rough it is.
+        \\    [[range(0, 1), name("a // b")]]
+        \\    float roughness;
+        \\}
+    );
+    try testing.expectEqualStrings("How rough it is.", analysis.declarations[1].doc.?);
+    var quoted: usize = 0;
+    for (analysis.tokens) |token| {
+        if (token.len == 8 and token.kind == .constant) quoted += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), quoted);
 }
 
 test "names are coloured by what they are, and the comments are kept" {

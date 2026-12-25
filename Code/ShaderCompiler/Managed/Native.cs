@@ -21,7 +21,7 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct fx_shader_options
     {
-        internal uint targets, uniform_set, texture_set, debug_names, depth_only, storage_set, bindless_set;
+        internal uint targets, uniform_set, texture_set, debug_names, depth_only, storage_set, bindless_set, describe, library;
         internal byte* dxc_directory;
         internal void* dxil_cache;
     }
@@ -60,10 +60,44 @@ internal static unsafe partial class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_place
+    {
+        internal uint offset, line, column;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_hint_argument
+    {
+        internal uint kind;
+        internal float number;
+        internal fx_shader_string text;
+        internal fx_shader_place place;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_hint
+    {
+        internal fx_shader_string name;
+        internal fx_shader_hint_argument* arguments;
+        internal nuint argument_count;
+        internal fx_shader_place place;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_about
+    {
+        internal fx_shader_hint* hints;
+        internal nuint hint_count;
+        internal fx_shader_string comment;
+        internal fx_shader_place place;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct fx_shader_attribute
     {
         internal fx_shader_string name;
         internal uint type, location;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -72,6 +106,7 @@ internal static unsafe partial class Native
         internal fx_shader_string name;
         internal uint type, count, offset, default_count;
         internal float* defaults;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -81,6 +116,7 @@ internal static unsafe partial class Native
         internal uint slot, size;
         internal fx_shader_field* fields;
         internal nuint field_count;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -88,6 +124,7 @@ internal static unsafe partial class Native
     {
         internal fx_shader_string name;
         internal uint slot, type, bindless;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -98,6 +135,7 @@ internal static unsafe partial class Native
         internal fx_shader_string struct_name;
         internal fx_shader_field* fields;
         internal nuint field_count;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -105,6 +143,7 @@ internal static unsafe partial class Native
     {
         internal fx_shader_string name;
         internal uint slot, type, format;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -112,6 +151,26 @@ internal static unsafe partial class Native
     {
         internal fx_shader_string name;
         internal uint slot;
+        internal fx_shader_about about;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_parameter
+    {
+        internal fx_shader_string name;
+        internal uint type;
+        internal fx_shader_about about;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct fx_shader_function
+    {
+        internal fx_shader_string name;
+        internal uint returns;
+        internal fx_shader_parameter* parameters;
+        internal nuint parameter_count;
+        internal uint source_offset, source_length;
+        internal fx_shader_about about;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -146,6 +205,9 @@ internal static unsafe partial class Native
         internal fx_shader_raytree* raytrees;
         internal nuint raytree_count;
         internal uint colours;
+        internal fx_shader_about about_stage0, about_stage1, about_stage2, about_stage3, about_stage4;
+        internal fx_shader_function* functions;
+        internal nuint function_count;
     }
 
     [StructLayout(LayoutKind.Sequential)]

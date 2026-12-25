@@ -124,6 +124,14 @@ pub const Options = struct {
     /// `target`, and none is declared for it in any language; the stage
     /// still runs, to `discard` what it leaves out.
     depth_only: bool = false,
+    /// For a program that shows the shader to somebody: the module says where
+    /// each declaration is and what the comment above it says, and lists the
+    /// functions. Off, those are empty and cost nothing.
+    describe: bool = false,
+    /// The source is functions for other shaders to take in, and what they
+    /// need: no stage is asked for, and nothing is wrong with what is declared
+    /// and never used.
+    library: bool = false,
 };
 
 const testing = std.testing;
